@@ -163,6 +163,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--compare", type=Path, metavar="LABELS", help="fail when the flags differ from a saved list")
     args = ap.parse_args()
     kept = []
     with ProcessPoolExecutor(args.workers) as pool:
@@ -182,6 +183,18 @@ def main():
                 total += count
                 kept += found
             print(f"{name}: " + ", ".join(f"{total[k]} {k}" for k in ("runs", "replies", "calls", "supported", "contradicted", "partly", "no-record")))
+    if args.compare:
+        def key(x):
+            return x["set"], x["run"], x["turn"], x["verdict"], x["said"][:200]
+        names = args.sets or list(SETS)
+        old = {key(x) for x in load_json(args.compare) if x["set"] in names}
+        new = {key(x) for x in kept}
+        for mark, group in (("new", new - old), ("gone", old - new)):
+            for k in sorted(group):
+                print(f"{mark}: {' '.join(map(str, k))}")
+        print(f"{len(new)} flags, {len(new - old)} new, {len(old - new)} gone")
+        if new != old:
+            sys.exit(1)
     if args.out:
         args.out.write_text(json.dumps(kept, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 

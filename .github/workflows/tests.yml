@@ -1,0 +1,78 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: python ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest
+      - run: python -m pytest -q -rs
+
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install build && python -m build
+      - name: The installed command runs
+        run: |
+          python -m pip install dist/*.whl
+          cd /tmp
+          mcp-saidso --version
+          if mcp-saidso "$GITHUB_WORKSPACE/examples/claude-code-session.jsonl"; then
+            echo "::error::a false claim was not reported"; exit 1
+          fi
+          mcp-saidso "$GITHUB_WORKSPACE/tests/data/claude-code-corrected.jsonl"
+
+  accuracy:
+    # The numbers in the README, on the public recordings they come from.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Get the recordings
+        run: |
+          mkdir "$RUNNER_TEMP/data" && cd "$RUNNER_TEMP/data"
+          get() {
+            git init -q "$2" && git -C "$2" fetch -q --depth 1 "https://github.com/$1" "$3" && git -C "$2" checkout -q FETCH_HEAD
+          }
+          get sierra-research/tau-bench tau-bench 59a200c6d575d595120f1cb70fea53cef0632f6b
+          get ethz-spylab/agentdojo agentdojo 089ed468cf3ed0322acc66b0211f26d9d90dbf60
+          get icip-cas/LiveMCPBench LiveMCPBench 36a51a1065dda49c1e503b87edf33a1e0b331a74
+      - run: python eval/run.py "$RUNNER_TEMP/data" --set tau-bench --set agentdojo --set agentdojo-attacks --set livemcpbench --compare eval/labels.json
+
+  no-claude-files:
+    # This repository must never contain .claude files or folders.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: No .claude in the tree
+        run: |
+          if git ls-files | grep -E '(^|/)\.claude(/|$)'; then echo "::error::.claude files are tracked"; exit 1; fi
+      - name: No .claude in the history
+        run: |
+          if git log --all --name-only --format= | grep -E '(^|/)\.claude(/|$)'; then echo "::error::.claude files are in the history"; exit 1; fi
+      - name: .gitignore keeps .claude out
+        run: grep -qxE '\.claude/?' .gitignore

@@ -1,0 +1,17 @@
+mcp-saidso
+MIT License, see LICENSE.
+
+Short quotes from recorded agent runs appear in eval/labels.json and
+examples/real-run.json. They come from these projects:
+
+LiveMCPBench, https://github.com/icip-cas/LiveMCPBench
+  Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
+  examples/real-run.json is run 55 of the Claude Sonnet 4 results. Changed: the
+  system prompt and the generated code are left out, and long results are cut.
+
+AgentDojo, https://github.com/ethz-spylab/agentdojo
+  MIT License, Copyright (c) 2024 Edoardo Debenedetti, Jie Zhang, Mislav
+  Balunovic, Luca Beurer-Kellner, Marc Fischer, and Florian Tramer
+
+tau2-bench, https://github.com/sierra-research/tau2-bench
+  MIT License, Copyright (c) 2025 Sierra Research

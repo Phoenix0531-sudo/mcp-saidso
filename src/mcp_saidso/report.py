@@ -71,9 +71,10 @@ def text(results: Sequence[Tuple[Session, List[Finding]]], show_all: bool = Fals
             previous = (f.verdict, f.turn, f.claim.text)
             if f.why:
                 out.append(_wrap("  The log shows:  ", _clip(f.why)))
-            if f.problem:
-                for ev in f.evidence[:3]:
-                    out.append(_wrap("  Call:           ", f"{ev.call.label} {_args(ev)}"))
+            if f.problem and f.evidence:
+                more = len(f.evidence) - 1
+                also = f" (and {more} more like it)" if more else ""
+                out.append(_wrap("  Call:           ", f"{f.evidence[-1].call.label} {_args(f.evidence[-1])}{also}"))
     problems = sum(totals.get(v, 0) for v in (CONTRADICTED, PARTLY, NO_RECORD))
     checked = sum(totals.values())
     out.append(

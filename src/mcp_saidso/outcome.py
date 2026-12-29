@@ -106,7 +106,11 @@ def _from_dict(obj: dict, write: bool, depth: int = 0) -> Optional[Outcome]:
     low = {str(k).lower(): v for k, v in obj.items()}
 
     if low.get("iserror") is True or low.get("is_error") is True:
-        return Outcome(SOFT_FAILED, _message(obj) or "isError: true inside the result")
+        inner = _message(obj)
+        if not inner and "content" in low:
+            blocks = low["content"] if isinstance(low["content"], list) else [low["content"]]
+            inner = " ".join(str(b.get("text") if isinstance(b, dict) else b) for b in blocks if b)[:200]
+        return Outcome(SOFT_FAILED, inner or "isError: true inside the result")
     for key in ("ok", "success", "succeeded", "successful"):
         val = low.get(key)
         if val is False or (isinstance(val, str) and val.lower() in ("false", "no")):
