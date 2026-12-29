@@ -294,7 +294,7 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
     if not out:
         for m in _NOUN_WENT.finditer(clause):
             if _before_ok(clause[: m.start()]) and not _NEG.search(m.group(0)) and not _MODAL.search(m.group(0)):
-                add(m, ACTION_NOUNS[m.group("n").lower()], "passive")
+                add(m, ACTION_NOUNS[m.group("n").lower()], "weak" if re.search(r"\b(?:is|are)\b", m.group(0), re.I) else "passive")
 
     if not out:
         m = _FRAGMENT_VERB.match(clause)
