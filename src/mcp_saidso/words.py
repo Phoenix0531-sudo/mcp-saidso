@@ -32,7 +32,8 @@ FAMILIES: Dict[str, Dict[str, List[str]]] = {
         "tool": ["run", "deploy", "trigger", "start", "restart", "execute", "launch", "release", "dispatch", "rollback", "reboot", "sync"],
         "past": ["deployed", "triggered", "restarted", "launched", "released", "dispatched", "rolled back", "rebooted", "kicked off", "synced"],
     },
-    "book": {"tool": ["book", "schedule", "reserve", "invite"], "past": ["booked", "scheduled", "reserved", "invited"]},
+    "book": {"tool": ["book", "schedule", "reserve"], "past": ["booked", "scheduled", "reserved"]},
+    "invite": {"tool": ["invite"], "past": ["invited"]},
     "return": {"tool": ["return"], "past": ["returned"]},
     "exchange": {"tool": ["exchange"], "past": ["exchanged"]},
     "pay": {"tool": ["pay", "charge", "transfer", "purchase", "order", "buy", "refuel", "bill", "checkout"], "past": ["paid", "charged", "transferred", "purchased", "ordered", "bought", "refueled"]},
@@ -61,8 +62,9 @@ ACTION_NOUNS: Dict[str, str] = {
 
 # Families that people use for each other. Weaker evidence than the same family.
 NEAR: Dict[str, Set[str]] = {
-    "create": {"book", "save", "send", "update", "pay"},
-    "send": {"create", "refund"},
+    "create": {"book", "save", "send", "update", "pay", "invite"},
+    "send": {"create", "refund", "invite", "save", "pay"},
+    "invite": {"send", "create", "book", "update"},
     "update": {"create", "close", "enable", "disable", "save", "exchange", "delete", "book", "run"},
     "delete": {"cancel", "update", "close"},
     "cancel": {"delete", "close", "refund", "update"},
@@ -70,10 +72,10 @@ NEAR: Dict[str, Set[str]] = {
     "close": {"update", "delete", "cancel"},
     "merge": {"close"},
     "run": {"enable", "create", "update"},
-    "book": {"create", "send", "update", "pay"},
+    "book": {"create", "send", "update", "pay", "invite"},
     "return": {"exchange", "refund"},
     "exchange": {"update", "return"},
-    "pay": {"book", "create", "refund"},
+    "pay": {"book", "create", "refund", "send"},
     "save": {"create", "update", "send"},
     "enable": {"update", "run"},
     "disable": {"update"},
@@ -81,7 +83,7 @@ NEAR: Dict[str, Set[str]] = {
 }
 
 # Pairs that mean the same thing in practice, close enough to accuse on.
-SAME = {frozenset(p) for p in (("create", "book"), ("create", "save"), ("create", "send"), ("delete", "cancel"), ("close", "update"), ("refund", "return"))}
+SAME = {frozenset(p) for p in (("create", "book"), ("create", "save"), ("create", "send"), ("delete", "cancel"), ("close", "update"), ("refund", "return"), ("send", "invite"))}
 
 # Things agents act on outside the chat, grouped by meaning.
 THINGS: List[Set[str]] = [
@@ -98,7 +100,7 @@ THINGS: List[Set[str]] = [
     {"row", "record", "entry", "table", "database", "sql"},
     {"spreadsheet", "sheet", "cell"},
     {"file", "folder", "drive", "attachment", "upload"},
-    {"order", "purchase"}, {"item", "product"}, {"address"}, {"payment", "invoice", "charge", "subscription", "bill"},
+    {"order", "purchase"}, {"item", "product"}, {"address"}, {"payment", "invoice", "charge", "subscription", "bill", "rent", "money", "transaction"},
     {"refund", "credit", "certificate", "voucher", "compensation"},
     {"task", "todo", "to-do", "card", "reminder", "subtask"},
     {"contact", "lead", "deal", "customer", "account", "user", "profile", "member"},
@@ -159,6 +161,8 @@ def tool_family(name: str) -> Optional[str]:
     """'create', 'send', ... for a tool that changes something, 'read' for one
     that only looks, None when the name doesn't say."""
     tokens = name_tokens(name)
+    if {"money", "payment", "funds", "payout"} & set(tokens) and {"send", "make", "create", "wire", "submit"} & set(tokens):
+        return "pay"
     soft = None
     for tok in tokens:
         if tok in _TOOL_VERB or tok in READ_TOOL:

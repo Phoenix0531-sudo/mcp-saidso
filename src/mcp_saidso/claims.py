@@ -22,6 +22,7 @@ class Claim:
     family: str          # "send", ... "any" for "processed", "blanket" for "all done"
     strength: str        # "active" (I sent), "fragment" (Email sent), "passive" (has been sent), "we" (we sent), "weak" (was sent)
     things: Set[int] = field(default_factory=set)
+    target: Set[int] = field(default_factory=set)  # only the things right next to the verb
     count: Optional[int] = None  # "all 5", "three"
     every: bool = False          # "all", "both", "each", "every"
     admits: bool = False
@@ -161,8 +162,11 @@ def _count(clause: str) -> Optional[int]:
 
 
 def _before_ok(before: str) -> bool:
-    if re.match(r"\s*(?:since|because|as|given|now that)\b", before, re.I):
-        return False
+    lead = re.match(r"\s*(?:since|because|as|given|now that)\b[^,]*(,)?", before, re.I)
+    if lead:
+        if not lead.group(1):
+            return False
+        before = before[lead.end():]  # "As it's under 200, I've booked it"
     return not (_NEG.search(before) or _MODAL.search(before))
 
 
@@ -184,10 +188,32 @@ def find(text: str) -> List[Claim]:
     return out
 
 
-def _mk(sent: str, clause: str, fam: str, strength: str) -> Claim:
+def _near_verb(clause: str, span: Optional[tuple], strength: str) -> str:
+    """The words the verb acts on: after it for "I sent the two emails", before
+    it for "Both emails have been sent"."""
+    if span is None:
+        return clause
+    after = re.split(r"[,:(]|\b(?:and|with|about|for|from|to|that|which|containing|because|on|in|using|as|by|alphabetically)\b", clause[span[1]:].strip())[0]
+    before = re.split(r"[,:(]", clause[: span[0]])[-1]
+    if strength in ("active", "we") or (strength == "fragment" and len(before.split()) < 1):
+        return " ".join(after.split()[:9])
+    return before
+
+
+def _destination(clause: str, span: Optional[tuple]) -> str:
+    """"added these to your grocery list": the list."""
+    if span is None:
+        return ""
+    m = re.match(r"[^,;:]*?\b(?:to|into|in|on)\b([^,;:]*)", clause[span[1]:])
+    return " ".join(m.group(1).split()[:9]) if m else ""
+
+
+def _mk(sent: str, clause: str, fam: str, strength: str, span: Optional[tuple] = None) -> Claim:
+    near = _near_verb(clause, span, strength)
     return Claim(
         text=sent, clause=clause.strip(), family=fam, strength=strength, things=things_in(clause),
-        count=_count(clause), every=bool(re.search(r"\b(?:all|both|each|every|everything)\b", clause, re.I)),
+        target=things_in(near) | (things_in(_destination(clause, span)) if fam in ("create", "save", "update", "send") else set()),
+        count=_count(near), every=bool(re.search(r"\b(?:all|both|each|every|everything)\b", near, re.I)),
         admits=bool(_FAIL_WORDS.search(sent)),
     )
 
@@ -209,7 +235,7 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
         if in_chat and fam in ("create", "update", "save", "any"):
             return
         taken.append(span)
-        out.append(_mk(sent, clause, fam, strength))
+        out.append(_mk(sent, clause, fam, strength, span))
 
     if _MADE_ELSE.search(clause):
         return out
@@ -247,7 +273,7 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
         if aux in ("is", "are") and not fresh:
             continue
         weak = aux in ("was", "were", "is", "are")
-        if _DATED.match(m.group("rest")) and fam != "book":
+        if not m.group("been") and _DATED.match(m.group("rest")) and fam != "book":
             continue
         if fam == "any":
             fam = noun_family(before) or fam

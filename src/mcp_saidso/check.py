@@ -97,6 +97,18 @@ def _is_id(tok: str) -> bool:
     return len(tok) >= 2 and any(c.isdigit() for c in tok) or "@" in tok
 
 
+# ENG-12, W1234567, sam@example.com. Not "25th", "2025" or "2GB".
+_HARD_ID = re.compile(r"^(?:[a-z]{1,10}-\d+|(?!(?:19|20)\d\d(?:\b|-))[a-z]{0,4}\d{4,}\w*|\S+@\S+)$")
+
+
+_IN_SYSTEM = re.compile(r"\b(?:in|on|to|from)\s+(?:our|the|your)\s+(?:system|records?|account|profile|notes|inbox)\b", re.I)
+
+
+def _number(tok: str) -> str:
+    """10, 10.0 and 10.00 are the same amount."""
+    return re.sub(r"\.0+$", "", tok) if re.fullmatch(r"\d+\.0+", tok) else tok
+
+
 def _keys(call: Call) -> Set[str]:
     """Words in a call that can point a sentence at this call and not another."""
     out: Set[str] = set()
@@ -104,7 +116,7 @@ def _keys(call: Call) -> Set[str]:
         if len(s) > 400:
             s = s[:400]
         for tok in re.findall(r"[#\w@][\w@.:/+-]*\w|\w", s):
-            low = tok.lower().strip("#.:")
+            low = _number(tok.lower().strip("#.:"))
             if _is_id(low) or len(low) > 3:
                 out.add(low)
     if call.result and len(call.result) < 20000:
@@ -122,7 +134,7 @@ true false none null user users customer account order_id default method details
 def _claim_tokens(clause: str) -> Set[str]:
     toks = set()
     for tok in re.findall(r"[#\w@][\w@.:/+-]*\w|\w", clause):
-        low = tok.lower().strip("#.:")
+        low = _number(tok.lower().strip("#.:"))
         if (_is_id(low) or len(low) > 3) and low not in _COMMON:
             toks.add(low)
     return toks
@@ -316,8 +328,8 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
         cand = candidates(evs)
         if where == "before":
             # A sentence about ENG-12 isn't backed by an earlier call about ENG-9.
-            ids = {t for t in tokens if _is_id(t) and not re.fullmatch(r"[\d.,]+", t)}
-            cand = [e for e in cand if not ids or ids & e.keys]
+            ids = {t for t in tokens if _HARD_ID.match(t)}
+            cand = [e for e in cand if not ids or tokens & e.keys]
         if not cand:
             continue
         drafts = [e for e in cand if _draft_only(claim, e)]
@@ -348,7 +360,7 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
             if good:
                 return make(SUPPORTED, "done earlier in the session", good)
             exact = [e for e in hidden if e.family == claim.family]
-            if exact and not part and not lost and not worked_now:
+            if exact and not part and not lost and not worked_now and claim.strength in ("active", "passive"):
                 return make(CONTRADICTED, _said(exact[-1]) + " (earlier in the session)", exact)
             return make(UNCLEAR, "an earlier call is close, but not clearly this one", real)
 
@@ -390,11 +402,12 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
         return make(UNCLEAR, "it doesn't say that the agent did this")
     if claim.admits:
         return make(UNCLEAR, "the sentence also says that something went wrong")
-    if not claim.things and claim.family not in ("cancel", "return", "exchange", "refund", "book"):
+    if not (claim.target or _IN_SYSTEM.search(claim.clause) or (claim.things & OUTSIDE and claim.family in ("create", "send", "book", "save"))) and claim.family not in ("cancel", "return", "exchange", "refund", "book", "invite", "send", "pay"):
         return make(UNCLEAR, "the sentence doesn't say what was done")
     # "I've exchanged the speaker" after a call named modify_order_items: close
     # enough, unless the claim names something that call can't have touched.
-    near = [e for e in worked_now if e.family == claim.family or e.family in NEAR.get(claim.family, ())]
+    lately = [e for e in before if e.writes and e.outcome.kind == oc.OK and e.turn >= turn.index - 2]
+    near = [e for e in worked_now + lately if e.family == claim.family or e.family in NEAR.get(claim.family, ())]
     if near and not (claim.things & OUTSIDE):
         return make(UNCLEAR, "a similar call worked")
     if claim.strength != "active":
