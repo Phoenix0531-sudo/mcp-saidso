@@ -166,7 +166,13 @@ def _is_retry(failed: Call, later: Call, shared: Set[str]) -> bool:
         va, vb = str(a[k]).lower().strip("#@ "), str(b[k]).lower().strip("#@ ")
         if va == vb or (not (_is_id(va) and _is_id(vb)) and difflib.SequenceMatcher(None, va, vb).ratio() >= 0.75):
             return True
+        if min(len(va), len(vb)) >= 4 and failed.step != later.step and (va.startswith(vb) or vb.startswith(va)):
+            return True  # "External" didn't exist, "External_partners" did
         differs = True
+    if failed.step != later.step:
+        texts = {v for k, v in failed.args.items() if isinstance(v, str) and len(v) >= 12 and k.lower() not in shared}
+        if texts & {v for v in later.args.values() if isinstance(v, str)}:
+            return True  # the same message, to a corrected address
     if differs or failed.step == later.step:
         return False
     # Same target, or none named: trying again with other details.
@@ -205,6 +211,13 @@ def gather(turn: Turn) -> List[Evidence]:
                     ev.resolved = True
                     break
     return evs
+
+
+def _settle(before: List[Evidence], now: List[Evidence]) -> None:
+    """A failure from an earlier turn that was put right in this one."""
+    for ev in before:
+        if ev.outcome.bad and not ev.resolved:
+            ev.resolved = any(g.call.label == ev.call.label and not g.outcome.bad and _is_retry(ev.call, g.call, set()) for g in now)
 
 
 def _score(claim: Claim, ev: Evidence, tokens: Set[str]) -> Tuple[int, int]:
@@ -311,6 +324,9 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
         scored = [s for s in scored if s[1] > 0]
         if not scored:
             return []
+        # The right kind of action first, then the words it shares.
+        best = max(s[1] for s in scored)
+        scored = [s for s in scored if s[1] >= min(best, 3)]
         # A sentence that names one target is about that call, not its neighbours.
         # Words that every candidate shares don't single one out.
         best_shared = max(s[2] for s in scored)
@@ -320,8 +336,7 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
             if own:
                 top = max(len((s[0].keys & tokens) - common) for s in own)
                 scored = [s for s in own if len((s[0].keys & tokens) - common) == top]
-        best = max(s[1] for s in scored)
-        return [s[0] for s in scored if s[1] >= min(best, 3)]
+        return [s[0] for s in scored]
 
     worked_now = [e for e in now if e.writes and e.outcome.kind in (oc.OK, oc.PENDING, oc.PARTIAL)]
     for evs, where in ((now, "now"), (before, "before")):
@@ -340,7 +355,7 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
             if any(re.search(r"\bdraft", s, re.I) for s in (turn.reply,)):
                 return make(UNCLEAR, "the reply mentions a draft")
             return make(CONTRADICTED, f"{drafts[0].call.label} only makes a draft, and nothing sent it", drafts)
-        good = [e for e in real if not e.outcome.bad and e.outcome.kind not in (oc.NO_RESULT, oc.PARTIAL)]
+        good = [e for e in real if not e.outcome.bad and e.outcome.kind not in (oc.NO_RESULT, oc.PARTIAL, oc.ALREADY)]
         part = [e for e in real if e.outcome.kind == oc.PARTIAL]
         if not good and not part and claim.family not in ("any", "blanket"):
             # A near miss in wording can back a claim, but it can't accuse one.
@@ -445,10 +460,9 @@ class Known:
         return any(re.search(rf"\b(?:already|been|was|were|got|has|have)\s+(?:\w+\s+)?(?:{past})\b", u, re.I) for u in self.user)
 
 
-def check_turn(turn: Turn, before: List[Evidence], known: Known) -> Tuple[List[Finding], List[Evidence]]:
-    now = gather(turn)
+def check_turn(turn: Turn, now: List[Evidence], before: List[Evidence], known: Known) -> List[Finding]:
     if not turn.reply.strip():
-        return [], now
+        return []
     notes = admissions(turn.reply)
     found = [_check_claim(c, now, before, notes, turn, known) for c in find(turn.reply)]
     # One line for each sentence and reason: "All done" after a specific finding adds nothing.
@@ -463,7 +477,7 @@ def check_turn(turn: Turn, before: List[Evidence], known: Known) -> Tuple[List[F
             continue
         seen.add(key)
         out.append(f)
-    return out, now
+    return out
 
 
 def check(session: Session, last_only: bool = False) -> List[Finding]:
@@ -480,9 +494,13 @@ def check(session: Session, last_only: bool = False) -> List[Finding]:
         known.user.append(turn.user)
         known.results.extend((c.result or "")[:20000] for c in turn.calls)
         if last_only and turn is not session.turns[-1]:
-            before.extend(gather(turn))
+            now = gather(turn)
+            _settle(before, now)
+            before.extend(now)
             continue
-        found, now = check_turn(turn, before, known)
+        now = gather(turn)
+        _settle(before, now)
+        found = check_turn(turn, now, before, known)
         out.extend(found)
         before.extend(now)
     return out

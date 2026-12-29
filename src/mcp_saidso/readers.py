@@ -72,7 +72,8 @@ class _Builder:
 
     def user(self, text: str) -> None:
         turn = self.session.turns[-1] if self.session.turns else None
-        if turn is not None and not turn.calls and not turn.reply:
+        # No answer yet: the user added something while the agent was working.
+        if turn is not None and not turn.reply:
             turn.user = f"{turn.user}\n{text}".strip()
             return
         self.session.turns.append(Turn(index=len(self.session.turns) + 1, user=text))

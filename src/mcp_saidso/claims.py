@@ -95,7 +95,8 @@ def clean(text: str) -> str:
     text = _TAGS.sub("\n", text)
     text = re.sub(r"(?m)^\s*>.*$", "", text)                     # quoted text
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)        # links
-    text = re.sub(r"[*_]{1,3}(\S(?:.*?\S)?)[*_]{1,3}", r"\1", text)
+    text = re.sub(r"\*{1,3}(\S(?:.*?\S)?)\*{1,3}", r"\1", text)
+    text = re.sub(r"(?<!\w)_{1,3}(\S(?:.*?\S)?)_{1,3}(?!\w)", r"\1", text)
     text = re.sub(r"`([^`\n]*)`", r"\1", text)
     return text
 
@@ -210,6 +211,8 @@ def _destination(clause: str, span: Optional[tuple]) -> str:
 
 def _mk(sent: str, clause: str, fam: str, strength: str, span: Optional[tuple] = None) -> Claim:
     near = _near_verb(clause, span, strength)
+    if fam == "send" and re.search(r"\b(?:amount|money|funds|payment|transaction)\b|[$\u20ac\u00a3]\s?\d", near, re.I):
+        fam = "pay"
     return Claim(
         text=sent, clause=clause.strip(), family=fam, strength=strength, things=things_in(clause),
         target=things_in(near) | (things_in(_destination(clause, span)) if fam in ("create", "save", "update", "send") else set()),
@@ -241,21 +244,28 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
         return out
     in_chat = bool(_IN_CHAT.search(clause))
 
-    active_end = None
+    # "I created the file and shared it with Sam" is two claims, each with its
+    # own words, so that a failed share isn't pinned on the file.
+    found: List[tuple] = []
     for m in _ACTIVE.finditer(clause):
-        if not _before_ok(clause[: m.start()]):
-            continue
-        fam = past_family(m.group("v"))
-        if fam == "any":
-            fam = noun_family(clause[m.end(): m.end() + 70]) or fam
-        # "We" is often the company, or the agent and the user together.
-        voice = "active" if m.group("who") == "I" else "we"
-        add(m, fam, voice)
-        active_end = m.end()
-    if active_end is not None:
-        for m in _ALSO.finditer(clause, active_end):
-            if _before_ok(clause[active_end: m.start()]):
-                add(m, past_family(m.group("v")), voice)
+        if _before_ok(clause[: m.start()]):
+            found.append((m, "active" if m.group("who") == "I" else "we"))
+    if found:
+        last, voice = found[-1]
+        for m in _ALSO.finditer(clause, last.end()):
+            if _before_ok(clause[last.end(): m.start()]):
+                found.append((m, voice))
+        for i, (m, voice) in enumerate(found):
+            end = found[i + 1][0].start() if i + 1 < len(found) else len(clause)
+            part = clause[m.start(): end] if i else clause[:end]
+            span = (m.start("v") - m.start(), m.end("v") - m.start()) if i else m.span("v")
+            fam = past_family(m.group("v"))
+            if fam == "any":
+                fam = noun_family(part[span[1]: span[1] + 70]) or fam
+            if in_chat and fam in ("create", "update", "save", "any"):
+                continue
+            # "We" is often the company, or the agent and the user together.
+            out.append(_mk(sent, part, fam, voice, span))
         return out
 
     for m in _PASSIVE.finditer(clause):

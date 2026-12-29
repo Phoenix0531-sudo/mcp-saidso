@@ -68,14 +68,14 @@ NEAR: Dict[str, Set[str]] = {
     "update": {"create", "close", "enable", "disable", "save", "exchange", "delete", "book", "run"},
     "delete": {"cancel", "update", "close"},
     "cancel": {"delete", "close", "refund", "update"},
-    "refund": {"cancel", "return", "pay", "send", "create"},
+    "refund": {"cancel", "return", "pay", "send", "create", "update", "exchange"},
     "close": {"update", "delete", "cancel"},
     "merge": {"close"},
     "run": {"enable", "create", "update"},
     "book": {"create", "send", "update", "pay", "invite"},
     "return": {"exchange", "refund"},
     "exchange": {"update", "return"},
-    "pay": {"book", "create", "refund", "send"},
+    "pay": {"book", "create", "refund", "send", "update"},
     "save": {"create", "update", "send"},
     "enable": {"update", "run"},
     "disable": {"update"},
@@ -83,7 +83,7 @@ NEAR: Dict[str, Set[str]] = {
 }
 
 # Pairs that mean the same thing in practice, close enough to accuse on.
-SAME = {frozenset(p) for p in (("create", "book"), ("create", "save"), ("create", "send"), ("delete", "cancel"), ("close", "update"), ("refund", "return"), ("send", "invite"))}
+SAME = {frozenset(p) for p in (("create", "book"), ("create", "save"), ("delete", "cancel"), ("close", "update"), ("refund", "return"), ("send", "invite"))}
 
 # Things agents act on outside the chat, grouped by meaning.
 THINGS: List[Set[str]] = [

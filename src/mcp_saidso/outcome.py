@@ -22,6 +22,7 @@ SOFT_FAILED = "soft-failed"  # marked fine (or not marked), but the text says it
 PARTIAL = "partial"          # a batch where some items failed
 PENDING = "pending"          # accepted, not done yet
 NOT_DONE = "not-done"        # dry run, draft, nothing changed
+ALREADY = "already"          # refused because it had been done before
 NO_RESULT = "no-result"      # the log has no answer for this call
 
 BAD = (FAILED, SOFT_FAILED, NOT_DONE)
@@ -238,8 +239,18 @@ def _short(text: str, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "\u2026"
 
 
+_ALREADY = re.compile(r"\balready\s+(?:exists?|in\b|a member|added|invited|closed|open|merged|archived|deleted|cancell?ed|subscribed|enabled|disabled|sent|been|done|set|assigned|resolved|has\b|registered)", re.I)
+
+
 def judge(call: Call, write: bool = True) -> Outcome:
     """What really happened with this call."""
+    got = _judge(call, write)
+    if got.kind in (FAILED, SOFT_FAILED) and _ALREADY.search(got.why):
+        got.kind = ALREADY
+    return got
+
+
+def _judge(call: Call, write: bool) -> Outcome:
     if call.result is None and call.is_error is None:
         return Outcome(NO_RESULT, "no result in the log")
     text = call.result or ""
