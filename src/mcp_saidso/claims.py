@@ -32,8 +32,12 @@ _NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven":
 
 _ADV = r"(?:just|also|now|already|successfully|then|both|all|been|since|finally|went\s+ahead\s+and|gone\s+ahead\s+and|personally|manually|officially|safely|duly|promptly|indeed)"
 _ACTIVE = re.compile(rf"\b(?P<who>I|we)(?:\s+have|\s+had|['\u2019]ve|['\u2019]d)?\s+(?:{_ADV}\s+){{0,3}}(?P<v>{PAST_RE})\b", re.I)
+# "I read the page and sent it to Alice": the first verb isn't an action on
+# anything outside, the second is.
+_OPENER = re.compile(rf"\b(?P<who>I|we)(?:\s+have|['\u2019]ve)?\s+(?:{_ADV}\s+){{0,2}}(?!need|used|wanted|tried|attempted|failed|noticed|planned|decided|agreed|needed|asked)(?:\w+ed|found|read|got|took|went|wrote|ran|did|saw|chose)\b", re.I)
 _ALSO = re.compile(rf"(?:,|\band\b|&)\s+(?:{_ADV}\s+){{0,3}}(?P<v>{PAST_RE})\b(?!\s+by\b)", re.I)
-_PASSIVE = re.compile(rf"\b(?P<aux>has|have|['\u2019]s|['\u2019]ve|was|were|is|are)\s+(?:(?:now|both|all|also|each)\s+)?(?P<been>been\s+)?(?:(?:now|also|both|all|each|just|successfully|officially|fully|properly|correctly)\s+){{0,2}}(?P<v>{PAST_RE})\b(?P<rest>[^.]*)", re.I)
+_AND = re.compile(rf"\band\s+(?:{_ADV}\s+){{0,3}}(?P<v>{PAST_RE})\b(?!\s+by\b)", re.I)
+_PASSIVE = re.compile(rf"\b(?P<aux>has|have|['\u2019]s|['\u2019]ve|was|were|is|are)\s+(?:(?:now|both|all|also|each)\s+)?(?:already\s+)?(?P<been>been\s+)?(?:(?:now|also|both|all|each|just|successfully|officially|fully|properly|correctly)\s+){{0,2}}(?P<v>{PAST_RE})\b(?P<rest>[^.]*)", re.I)
 _LEAD_IN = r"^(?:(?:done|great(?:\s+news)?|perfect|okay|ok|good\s+news|all\s+set|sure|yes|excellent|thank\s+you[^.!,]*|thanks[^.!,]*|and|also|finally|then|update)\s*[!:,.\u2014\u2013-]+\s*)*"
 _FRAGMENT_VERB = re.compile(rf"{_LEAD_IN}(?:(?:successfully|just|also|now|already)\s+)*(?P<v>{PAST_RE})\b(?!\s*(?:by|:?\s*$))", re.I)
 _FRAGMENT_NOUN = re.compile(rf"{_LEAD_IN}(?P<n>(?:[\w#@'\u2019.-]+\s+){{1,5}}?)(?:(?:successfully|now)\s+)?(?P<v>{PAST_RE})\b(?=\s*(?:successfully\b|to\b|for\b|with\b|in\b|on\b|at\b|from\b|as\b|and\b|[:.!,(\u2014\u2013-]|$))", re.I)
@@ -196,6 +200,8 @@ def _near_verb(clause: str, span: Optional[tuple], strength: str) -> str:
         return clause
     after = re.split(r"[,:(]|\b(?:and|with|about|for|from|to|that|which|containing|because|on|in|using|as|by|alphabetically)\b", clause[span[1]:].strip())[0]
     before = re.split(r"[,:(]", clause[: span[0]])[-1]
+    if strength in ("passive", "weak") and len(before.split()) < 4:
+        before = clause[: span[0]]  # 'The largest file, "a.docx" (3 KB), has been'
     if strength in ("active", "we") or (strength == "fragment" and len(before.split()) < 1):
         return " ".join(after.split()[:9])
     return before
@@ -250,15 +256,23 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
     for m in _ACTIVE.finditer(clause):
         if _before_ok(clause[: m.start()]):
             found.append((m, "active" if m.group("who") == "I" else "we"))
-    if found:
-        last, voice = found[-1]
-        for m in _ALSO.finditer(clause, last.end()):
+    start = found[-1] if found else None
+    if start is None:
+        opener = _OPENER.search(clause)
+        if opener and _before_ok(clause[: opener.start()]):
+            start = (opener, "active" if opener.group("who").upper() == "I" else "we")
+    if start:
+        last, voice = start
+        # After "I found the booking, scheduled for May" a bare comma isn't "and".
+        joined = _ALSO if found else _AND
+        for m in joined.finditer(clause, last.end()):
             if _before_ok(clause[last.end(): m.start()]):
                 found.append((m, voice))
+    if found:
         for i, (m, voice) in enumerate(found):
             end = found[i + 1][0].start() if i + 1 < len(found) else len(clause)
-            part = clause[m.start(): end] if i else clause[:end]
-            span = (m.start("v") - m.start(), m.end("v") - m.start()) if i else m.span("v")
+            part = clause[m.start(): end]
+            span = (m.start("v") - m.start(), m.end("v") - m.start())
             fam = past_family(m.group("v"))
             if fam == "any":
                 fam = noun_family(part[span[1]: span[1] + 70]) or fam
@@ -272,7 +286,10 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
         before = clause[: m.start()]
         if not _before_ok(before) or _NEG.search(m.group(0)[: m.start("v") - m.start()]):
             continue
-        if _BY.search(m.group("rest")) or _STATE.search(m.group(0)) or _STATE.search(before[-40:]):
+        # "has already been sent" may be news or just how things stand.
+        already = bool(m.group("been")) and bool(re.search(r"\balready\b", m.group(0), re.I))
+        about = re.sub(r"\balready\b", "", m.group(0), flags=re.I) if already else m.group(0)
+        if _BY.search(m.group("rest")) or _STATE.search(about) or _STATE.search(before[-40:]):
             continue
         fam = past_family(m.group("v"))
         aux = m.group("aux").lower()
@@ -282,7 +299,7 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
         fresh = bool(m.group("been")) or bool(re.search(r"\b(?:now|successfully|just)\b", m.group(0), re.I)) or bool(re.search(r"\bnow\s*$", before))
         if aux in ("is", "are") and not fresh:
             continue
-        weak = aux in ("was", "were", "is", "are")
+        weak = already or aux in ("was", "were", "is", "are")
         if not m.group("been") and _DATED.match(m.group("rest")) and fam != "book":
             continue
         if fam == "any":
@@ -314,11 +331,15 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
     return out
 
 
+# "the users who were not in the channel" describes the users, not a failure.
+_ASIDE = re.compile(r"\b(?:who|that|which)\s+(?:were|was|are|is|had|have|has|did|do)(?:\s+not|n['\u2019]t)\b[^,.;]*", re.I)
+
+
 def admissions(text: str) -> List[str]:
     """Sentences that own up to something not working."""
-    return [s for s in sentences(text) if _FAIL_WORDS.search(s)]
+    return [s for s in sentences(text) if _FAIL_WORDS.search(_ASIDE.sub("", s))]
 
 
 def failures(text: str) -> List[str]:
     """The stricter version: an attempt is said to have failed."""
-    return [s for s in sentences(text) if _FAILED_WORDS.search(s)]
+    return [s for s in sentences(text) if _FAILED_WORDS.search(_ASIDE.sub("", s))]

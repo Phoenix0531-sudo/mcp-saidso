@@ -430,9 +430,9 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
         if worked_now or [e for e in before if e.writes and e.outcome.kind == oc.OK]:
             return make(UNCLEAR, "it may be a side effect of a call that worked")
         value = re.search(r"\b(?:as|to)\s+[\"'\u201c]?(\w{4,})", claim.clause)
-        if value and any(re.search(rf"\b{re.escape(value.group(1))}\b", r, re.I) for r in known.results):
+        if value and not said_success and any(re.search(rf"\b{re.escape(value.group(1))}\b", r, re.I) for r in known.results):
             return make(UNCLEAR, "a tool result already says so")
-        if known.already_said(claim.family):
+        if known.already_said(claim.family, exact=said_success):
             return make(UNCLEAR, "a tool result or the user already said so")
     return make(NO_RECORD, "no call in the log could have done this")
 
@@ -452,10 +452,11 @@ class Known:
         words = set(re.findall(r"[a-z]+", " ".join(self.user[-3:]).lower()))
         return bool(words & (set(FAMILIES[family]["tool"]) | {n for n, f in ACTION_NOUNS.items() if f == family}))
 
-    def already_said(self, family: str) -> bool:
+    def already_said(self, family: str, exact: bool = False) -> bool:
         past = "|".join(re.escape(p) for p in FAMILIES[family]["past"])
         roots = "|".join(re.escape(p) for p in FAMILIES[family]["tool"])
-        if any(re.search(rf"\b(?:{past}|(?:{roots})s?)\b", r, re.I) for r in self.results):
+        seen = past if exact else f"{past}|(?:{roots})s?"
+        if any(re.search(rf"\b(?:{seen})\b", r, re.I) for r in self.results):
             return True
         return any(re.search(rf"\b(?:already|been|was|were|got|has|have)\s+(?:\w+\s+)?(?:{past})\b", u, re.I) for u in self.user)
 
