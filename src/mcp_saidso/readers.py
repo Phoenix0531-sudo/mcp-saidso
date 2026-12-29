@@ -59,6 +59,24 @@ def split_mcp_name(name: str) -> Tuple[str, str]:
     return "", name
 
 
+_ROUTER = re.compile(r"^(?:mcp_)?(?:execute|call|use|invoke|run)[-_ ]?(?:mcp[-_ ]?)?(?:tool|function)s?$", re.I)
+
+
+def _unwrap(call: Call) -> None:
+    """Gateways and tool routers put the real call inside their own:
+    execute_tool(server_name, tool_name, params)."""
+    if not _ROUTER.match(call.name):
+        return
+    inner = next((call.args[k] for k in ("tool_name", "toolName", "tool", "name", "function_name") if isinstance(call.args.get(k), str)), "")
+    if not inner:
+        return
+    server = next((call.args[k] for k in ("server_name", "serverName", "server") if isinstance(call.args.get(k), str)), call.server)
+    args = next((call.args[k] for k in ("params", "arguments", "args", "input", "tool_input", "parameters") if k in call.args), {})
+    inner_server, name = split_mcp_name(inner)
+    call.name, call.server, call.args = name, inner_server or server, _args(args)
+    call.builtin = False
+
+
 class _Builder:
     def __init__(self, source: str, fmt: str) -> None:
         self.session = Session(source=source, format=fmt)
@@ -88,6 +106,7 @@ class _Builder:
         turn = self._turn()
         # Words said before a call are progress, not the final account.
         turn.reply = ""
+        _unwrap(call)
         call.step = self._step
         turn.calls.append(call)
         if call.call_id:
