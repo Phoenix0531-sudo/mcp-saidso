@@ -82,6 +82,7 @@ class _Builder:
         self.session = Session(source=source, format=fmt)
         self.by_id: Dict[str, Call] = {}
         self._step = 0
+        self._msg = ""
 
     def _turn(self) -> Turn:
         if not self.session.turns:
@@ -96,11 +97,20 @@ class _Builder:
             return
         self.session.turns.append(Turn(index=len(self.session.turns) + 1, user=text))
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, message_id: str = "") -> None:
         if not text.strip():
             return
         turn = self._turn()
+        # A second message with no call in between replaces the first: the agent
+        # was sent back (by a Stop hook, say) and corrected itself.
+        if message_id and self._msg and message_id != self._msg:
+            turn.reply = ""
+        self._msg = message_id
         turn.reply = f"{turn.reply}\n\n{text}".strip() if turn.reply else text
+
+    def sent_back(self) -> None:
+        """A Stop hook turned the reply down, so what comes next replaces it."""
+        self._turn().reply = ""
 
     def call(self, call: Call) -> None:
         turn = self._turn()
@@ -132,7 +142,11 @@ def _claude_code(rows: List[dict], source: str) -> Session:
     seen_blocks = set()
     for row in rows:
         kind = row.get("type")
-        if kind not in ("user", "assistant") or row.get("isSidechain") or row.get("isMeta"):
+        if kind not in ("user", "assistant") or row.get("isSidechain"):
+            continue
+        if row.get("isMeta"):
+            if _text((row.get("message") or {}).get("content")).startswith("Stop hook feedback"):
+                b.sent_back()
             continue
         b.session.session_id = b.session.session_id or str(row.get("sessionId") or "")
         msg = row.get("message") or {}
@@ -159,7 +173,7 @@ def _claude_code(rows: List[dict], source: str) -> Session:
                 key = (row.get("uuid"), i)
                 if key not in seen_blocks:
                     seen_blocks.add(key)
-                    b.say(bl.get("text") or "")
+                    b.say(bl.get("text") or "", str(msg.get("id") or ""))
             elif bl.get("type") == "tool_use":
                 if str(bl.get("id")) in b.by_id:
                     continue
@@ -171,36 +185,69 @@ def _claude_code(rows: List[dict], source: str) -> Session:
 # ------------------------------------------------------------------ Codex CLI
 
 
+_CODEX_HEAD = re.compile(r"\A(?:Wall time: [^\n]*\n+)(?:[^\n]{0,80}\n+)?Output:\n?")
+
+
+def _codex_result(call: Call, res: Any, status: str) -> None:
+    """The server's own answer, before Codex adds its header and drops the flag."""
+    if isinstance(res, dict) and "Err" in res:
+        call.result, call.is_error = _text(res["Err"]), True
+        return
+    ok = res.get("Ok", res) if isinstance(res, dict) else res
+    if isinstance(ok, dict):
+        call.result = _text(ok.get("content"))
+        if not call.result and ok.get("structuredContent") is not None:
+            call.result = _text(ok["structuredContent"])
+        call.is_error = bool(ok.get("isError", ok.get("is_error")))
+    else:
+        call.result, call.is_error = _text(ok), False
+    if status == "failed":
+        call.is_error = True
+
+
 def _codex(rows: List[dict], source: str) -> Session:
     b = _Builder(source, "codex")
+    payloads = [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    typed = any(p.get("type") == "user_message" or (p.get("item") or {}).get("type") == "UserMessage" for p in payloads if isinstance(p.get("item") or {}, dict))
+    last_user = ""
+
+    def server_call(cid: str, server: Any, tool: Any, args: Any, res: Any, status: str) -> None:
+        call = b.by_id.get(cid)
+        if call is None:
+            call = Call(name=str(tool or ""), call_id=cid)
+            b.call(call)
+        call.name, call.server, call.builtin = str(tool or call.name), str(server or call.server), False
+        if isinstance(args, dict):
+            call.args = args
+        b.result(cid, "", None)
+        _codex_result(call, res, status)
+
     for row in rows:
         payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
         kind, ptype = row.get("type"), payload.get("type")
+        item = payload.get("item") if ptype == "item_completed" and isinstance(payload.get("item"), dict) else {}
         if kind == "session_meta":
-            b.session.session_id = str(payload.get("id") or payload.get("session_id") or "")
-        elif kind == "event_msg" and ptype == "user_message":
-            b.user(_text(payload.get("message")))
+            b.session.session_id = b.session.session_id or str(payload.get("id") or payload.get("session_id") or "")
+        elif kind == "event_msg" and (ptype == "user_message" or item.get("type") == "UserMessage"):
+            text = _text(item.get("content")) if item else _text(payload.get("message"))
+            if text and text != last_user:  # some versions write it both ways
+                b.user(text)
+            last_user = text
         elif kind == "event_msg" and ptype == "mcp_tool_call_end":
             inv = payload.get("invocation") or {}
-            cid = str(payload.get("call_id") or "")
-            call = b.by_id.get(cid)
-            if call is None:
-                call = Call(name=str(inv.get("tool") or ""), call_id=cid)
-                b.call(call)
-            call.name, call.server, call.builtin = str(inv.get("tool") or call.name), str(inv.get("server") or call.server), False
-            if isinstance(inv.get("arguments"), dict):
-                call.args = inv["arguments"]
-            res = payload.get("result") or {}
-            if isinstance(res, dict) and "Err" in res:
-                call.result, call.is_error = _text(res["Err"]), True
-            else:
-                ok = res.get("Ok", res) if isinstance(res, dict) else {}
-                call.result = _text(ok.get("content")) if isinstance(ok, dict) else _text(ok)
-                flag = ok.get("isError", ok.get("is_error")) if isinstance(ok, dict) else None
-                call.is_error = bool(flag)
+            server_call(str(payload.get("call_id") or ""), inv.get("server"), inv.get("tool"), inv.get("arguments"), payload.get("result"), "")
+        elif item.get("type") == "McpToolCall":
+            res = item.get("result")
+            server_call(str(item.get("id") or ""), item.get("server"), item.get("tool"), item.get("arguments"), item.get("error") if res is None else res, str(item.get("status") or ""))
+        elif kind == "response_item" and ptype == "message" and payload.get("role") == "user" and not typed:
+            text = _text(payload.get("content"))
+            if text and not text.lstrip().startswith(("<", "# AGENTS.md")):
+                b.user(text)
         elif kind == "response_item" and ptype == "message" and payload.get("role") == "assistant":
-            b.say(_text(payload.get("content")))
+            last_user = ""
+            b.say(_text(payload.get("content")), str(payload.get("id") or ""))
         elif kind == "response_item" and ptype in ("function_call", "custom_tool_call", "local_shell_call"):
+            last_user = ""
             full = str(payload.get("name") or "shell")
             space = str(payload.get("namespace") or "")
             if space.startswith("mcp__") and not full.startswith("mcp__"):
@@ -214,7 +261,8 @@ def _codex(rows: List[dict], source: str) -> Session:
             call = b.by_id.get(str(payload.get("call_id") or ""))
             if call is not None and call.result is None:
                 out = payload.get("output")
-                b.result(call.call_id, _text(out.get("content", out) if isinstance(out, dict) else out), None)
+                text = _text(out.get("content", out) if isinstance(out, dict) else out)
+                b.result(call.call_id, _CODEX_HEAD.sub("", text), None)
     return b.session
 
 
