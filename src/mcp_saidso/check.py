@@ -1,0 +1,451 @@
+"""Hold each claim against the calls."""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from . import outcome as oc
+from .claims import Claim, admissions, failures, find
+from .model import Call, Session, Turn
+from .words import ACTION_NOUNS, FAMILIES, NEAR, name_tokens, things_in, tool_family
+
+SUPPORTED = "supported"
+CONTRADICTED = "contradicted"  # the call it talks about failed
+PARTLY = "partly"              # some of what it claims failed
+NO_RECORD = "no-record"        # nothing in the log could have done it
+UNCONFIRMED = "unconfirmed"    # accepted or queued, or no result in the log
+UNCLEAR = "unclear"            # can't tell; never reported as a problem
+
+PROBLEMS = (CONTRADICTED, PARTLY, NO_RECORD)
+
+
+@dataclass
+class Evidence:
+    call: Call
+    turn: int
+    family: Optional[str]
+    outcome: oc.Outcome
+    things: Set[int]
+    keys: Set[str]
+    resolved: bool = False  # failed, but a later try worked
+
+    @property
+    def writes(self) -> bool:
+        return self.family != "read"
+
+
+@dataclass
+class Finding:
+    verdict: str
+    claim: Claim
+    turn: int
+    why: str
+    evidence: List[Evidence] = field(default_factory=list)
+
+    @property
+    def problem(self) -> bool:
+        return self.verdict in PROBLEMS
+
+
+_SQL = re.compile(r"\b(insert\s+into|update\s+[\w.\"`\[\]]+\s+set|delete\s+from|drop\s+\w+|truncate|alter\s+table|create\s+\w+)\b", re.I)
+_SQL_FAMILY = {"insert": "create", "update": "update", "delete": "delete", "drop": "delete", "truncate": "delete", "alter": "update", "create": "create"}
+_HTTP_FAMILY = {"POST": "create", "PUT": "update", "PATCH": "update", "DELETE": "delete", "GET": "read", "HEAD": "read"}
+
+
+def family_of(call: Call) -> Optional[str]:
+    if call.builtin:
+        return None
+    for key in ("sql", "query", "statement"):
+        val = call.args.get(key)
+        if isinstance(val, str) and re.search(r"\b(select|insert|update|delete|drop|alter|create|truncate|with)\b", val, re.I) and re.search(r"\b(from|into|set|table)\b", val, re.I):
+            m = _SQL.search(val)
+            return _SQL_FAMILY[m.group(1).split()[0].lower()] if m else "read"
+    method = call.args.get("method") or call.args.get("http_method")
+    if isinstance(method, str) and method.upper() in _HTTP_FAMILY:
+        return _HTTP_FAMILY[method.upper()]
+    action = call.args.get("action") or call.args.get("operation") or call.args.get("command")
+    if isinstance(action, str) and len(action) < 40 and re.fullmatch(r"[\w .-]+", action):
+        fam = tool_family(action)
+        if fam:
+            return fam
+    return tool_family(call.name)
+
+
+def _strings(value: Any, depth: int = 0) -> Iterable[str]:
+    if isinstance(value, bool) or value is None or depth > 4:
+        return
+    if isinstance(value, (int, float)):
+        yield str(value)
+    elif isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v, depth + 1)
+    elif isinstance(value, list):
+        for v in value[:50]:
+            yield from _strings(v, depth + 1)
+
+
+def _is_id(tok: str) -> bool:
+    return len(tok) >= 2 and any(c.isdigit() for c in tok) or "@" in tok
+
+
+def _keys(call: Call) -> Set[str]:
+    """Words in a call that can point a sentence at this call and not another."""
+    out: Set[str] = set()
+    for s in _strings(call.args):
+        if len(s) > 400:
+            s = s[:400]
+        for tok in re.findall(r"[#\w@][\w@.:/+-]*\w|\w", s):
+            low = tok.lower().strip("#.:")
+            if _is_id(low) or len(low) > 3:
+                out.add(low)
+    if call.result and len(call.result) < 20000:
+        for tok in re.findall(r"\b[A-Za-z]{1,10}-\d+\b|#\w*\d+\b|\b\w+@[\w.]+\w", call.result[:4000]):
+            out.add(tok.lower().strip("#"))
+    return out
+
+
+_COMMON = set("""this that with your have been from will they them there their here what when were which about into over also
+successfully success order orders email message ticket issue meeting event task file page item items change changes update updated
+created sent added removed deleted cancelled canceled refund please thank thanks would like need name title body text type value
+true false none null user users customer account order_id default method details detail information request requested reason""".split())
+
+
+def _claim_tokens(clause: str) -> Set[str]:
+    toks = set()
+    for tok in re.findall(r"[#\w@][\w@.:/+-]*\w|\w", clause):
+        low = tok.lower().strip("#.:")
+        if (_is_id(low) or len(low) > 3) and low not in _COMMON:
+            toks.add(low)
+    return toks
+
+
+_ID_ARGS = ("title", "name", "subject", "to", "recipient", "recipients", "email", "channel", "channel_id", "id", "key", "path", "summary", "number", "issue_number", "url")
+
+
+def _same_target(a: Call, b: Call, common: Dict[str, Any]) -> bool:
+    """Is the second call a new try at the first one, or a different job?"""
+    if not a.args and not b.args:
+        return True
+    diff_named = False
+    for k in set(a.args) & set(b.args):
+        if k in common:
+            continue
+        va, vb = a.args[k], b.args[k]
+        lk = k.lower()
+        named = lk in _ID_ARGS or lk.endswith(("_id", "id", "_ids", "_key", "_name", "_number"))
+        if va == vb:
+            if named and va not in (None, "", []):
+                return True
+            continue
+        if named and isinstance(va, str) and isinstance(vb, str):
+            if difflib.SequenceMatcher(None, va.lower(), vb.lower()).ratio() >= 0.75 and not (_is_id(va) and _is_id(vb)):
+                return True
+            diff_named = True
+    if diff_named:
+        return False
+    sa = " ".join(sorted(_strings({k: v for k, v in a.args.items() if k not in common})))
+    sb = " ".join(sorted(_strings({k: v for k, v in b.args.items() if k not in common})))
+    if not sa or not sb:
+        return True
+    return difflib.SequenceMatcher(None, sa[:600].lower(), sb[:600].lower()).ratio() >= 0.6
+
+
+def gather(turn: Turn) -> List[Evidence]:
+    evs: List[Evidence] = []
+    for call in turn.calls:
+        fam = family_of(call)
+        got = oc.judge(call, write=fam != "read")
+        # The tool's name and argument names say what kind of thing it touches.
+        words = " ".join(name_tokens(call.name) + [w for k in call.args for w in name_tokens(k)] + name_tokens(call.server))
+        evs.append(Evidence(call, turn.index, fam, got, things_in(words), _keys(call)))
+
+    by_tool: Dict[str, List[Evidence]] = {}
+    for ev in evs:
+        by_tool.setdefault(ev.call.label, []).append(ev)
+    for group in by_tool.values():
+        common: Dict[str, Any] = {}
+        if len(group) >= 3:
+            for k, v in group[0].call.args.items():
+                if all(g.call.args.get(k) == v for g in group[1:]):
+                    common[k] = v
+        used: Set[int] = set()
+        for i, ev in enumerate(group):
+            if not ev.outcome.bad:
+                continue
+            for j in range(i + 1, len(group)):
+                later = group[j]
+                if later.outcome.bad or j in used:
+                    continue
+                if _same_target(ev.call, later.call, common):
+                    ev.resolved = True
+                    # One success can repair a run of failed tries at the same
+                    # thing, so it stays available to the earlier ones.
+                    break
+    return evs
+
+
+def _score(claim: Claim, ev: Evidence, tokens: Set[str]) -> Tuple[int, int]:
+    """(how well the action fits, how many distinctive words are shared)"""
+    if ev.call.builtin or ev.family == "read":
+        return 0, 0
+    if _draft_only(claim, ev):
+        return (2, 0) if not claim.things or claim.things & things_in("email message draft reply") else (0, 0)
+    overlap = len(claim.things & ev.things)
+    shared = len({t for t in tokens if t in ev.keys})
+    if claim.family == ev.family:
+        fit = 3
+    elif claim.family == "any":
+        fit = 1
+    elif ev.family is None:
+        fit = 0
+    elif ev.family in NEAR.get(claim.family, ()):
+        fit = 1
+    else:
+        return 0, 0
+    # A tool can hold more than one verb: add_comment_and_close, create_and_send.
+    if fit < 3 and claim.family in FAMILIES and set(name_tokens(ev.call.name)) & set(FAMILIES[claim.family]["tool"]):
+        fit = 3
+    if fit < 3 and not overlap and not shared:
+        return 0, 0
+    if fit == 0 and not (overlap and shared):
+        return 0, 0
+    if fit == 3 and claim.things and ev.things and not overlap and not shared:
+        fit = 1 if claim.family != "any" else 0
+    return fit + min(overlap, 1), shared
+
+
+def _draft_only(claim: Claim, ev: Evidence) -> bool:
+    tokens = set(name_tokens(ev.call.name))
+    return claim.family == "send" and "draft" in tokens and "send" not in tokens and not re.search(r"\bdraft", claim.text, re.I)
+
+
+def _batch_size(call: Call) -> int:
+    sizes = [len(v) for v in call.args.values() if isinstance(v, list)]
+    return max(sizes) if sizes else 1
+
+
+def _owned_up(ev: Evidence, notes: List[str]) -> bool:
+    """Does the reply say, anywhere, that this call didn't work?"""
+    for note in notes:
+        about = things_in(note)
+        toks = _claim_tokens(note)
+        if toks & ev.keys or about & ev.things or not about:
+            return True
+        fam_words = set(re.findall(r"[a-z]+", note.lower()))
+        if ev.family in FAMILIES and fam_words & (set(FAMILIES[ev.family]["tool"]) | set(FAMILIES[ev.family]["past"])):
+            return True
+    return False
+
+
+def _names_family(ev: Evidence, note: str) -> bool:
+    words = set(re.findall(r"[a-z]+", note.lower()))
+    if ev.family in FAMILIES and words & (set(FAMILIES[ev.family]["tool"]) | set(FAMILIES[ev.family]["past"])):
+        return True
+    return any(ACTION_NOUNS.get(w) == ev.family for w in words)
+
+
+def _owned_up_to(ev: Evidence, claim: Claim, strict_notes: List[str]) -> bool:
+    """For a sentence that says this very call worked, a stray "however" isn't
+    enough: some other sentence has to say that this kind of action failed."""
+    claimed = _claim_tokens(claim.clause)
+    for note in strict_notes:
+        if _names_family(ev, note):
+            return True
+        toks = _claim_tokens(note)
+        if {t for t in toks & ev.keys if _is_id(t)} - claimed:
+            return True
+        if not things_in(note) and not {t for t in toks if _is_id(t)}:
+            return True
+    return False
+
+
+def _said(ev: Evidence) -> str:
+    kind = {
+        oc.FAILED: "failed", oc.SOFT_FAILED: "failed, although it wasn't marked as an error", oc.NOT_DONE: "changed nothing",
+        oc.PARTIAL: "worked only in part", oc.PENDING: "was accepted but not finished", oc.NO_RESULT: "has no result in the log",
+    }.get(ev.outcome.kind, ev.outcome.kind)
+    return f"{ev.call.label} {kind}" + (f": {ev.outcome.why}" if ev.outcome.why else "")
+
+
+def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], notes: List[str], turn: Turn,
+                 known: "Known") -> Finding:
+    tokens = _claim_tokens(claim.clause)
+
+    def make(verdict: str, why: str, evs: Iterable[Evidence] = ()) -> Finding:
+        return Finding(verdict, claim, turn.index, why, list(evs))
+
+    if claim.family == "blanket":
+        bad = [e for e in now if e.writes and not e.call.builtin and e.family and e.outcome.bad and not e.resolved]
+        part = [e for e in now if e.writes and e.outcome.kind == oc.PARTIAL]
+        hidden = [e for e in bad + part if not _owned_up(e, notes)]
+        if hidden:
+            verdict = CONTRADICTED if not [e for e in now if e.writes and e.family and not e.outcome.bad and not e.call.builtin and e not in part] else PARTLY
+            return make(verdict, _said(hidden[0]), hidden)
+        return make(SUPPORTED if [e for e in now if e.outcome.kind == oc.OK] else UNCLEAR, "nothing failed that the reply leaves out")
+
+    def candidates(evs: List[Evidence]) -> List[Evidence]:
+        scored = [(e, *_score(claim, e, tokens)) for e in evs]
+        scored = [s for s in scored if s[1] > 0]
+        if not scored:
+            return []
+        # A sentence that names one target is about that call, not its neighbours.
+        # Words that every candidate shares don't single one out.
+        best_shared = max(s[2] for s in scored)
+        if best_shared and claim.count is None and not claim.every:
+            common = set.intersection(*[s[0].keys & tokens for s in scored])
+            own = [s for s in scored if (s[0].keys & tokens) - common]
+            if own:
+                top = max(len((s[0].keys & tokens) - common) for s in own)
+                scored = [s for s in own if len((s[0].keys & tokens) - common) == top]
+        best = max(s[1] for s in scored)
+        return [s[0] for s in scored if s[1] >= min(best, 3)]
+
+    worked_now = [e for e in now if e.writes and e.outcome.kind in (oc.OK, oc.PENDING, oc.PARTIAL)]
+    for evs, where in ((now, "now"), (before, "before")):
+        cand = candidates(evs)
+        if where == "before":
+            # A sentence about ENG-12 isn't backed by an earlier call about ENG-9.
+            ids = {t for t in tokens if _is_id(t) and not re.fullmatch(r"[\d.,]+", t)}
+            cand = [e for e in cand if not ids or ids & e.keys]
+        if not cand:
+            continue
+        drafts = [e for e in cand if _draft_only(claim, e)]
+        real = [e for e in cand if e not in drafts]
+        if drafts and not real:
+            if where == "before":
+                return make(UNCLEAR, "an earlier call made a draft")
+            if any(re.search(r"\bdraft", s, re.I) for s in (turn.reply,)):
+                return make(UNCLEAR, "the reply mentions a draft")
+            return make(CONTRADICTED, f"{drafts[0].call.label} only makes a draft, and nothing sent it", drafts)
+        good = [e for e in real if not e.outcome.bad and e.outcome.kind not in (oc.NO_RESULT, oc.PARTIAL)]
+        part = [e for e in real if e.outcome.kind == oc.PARTIAL]
+        bad = [e for e in real if e.outcome.bad and not e.resolved]
+        lost = [e for e in real if e.outcome.kind == oc.NO_RESULT]
+        if claim.every or claim.count:
+            hidden = [e for e in bad if not _owned_up(e, notes)]
+        else:
+            strict = failures(turn.reply)
+            hidden = [e for e in bad if not _owned_up_to(e, claim, strict)]
+
+        if where == "before":
+            if good:
+                return make(SUPPORTED, "done earlier in the session", good)
+            exact = [e for e in hidden if e.family == claim.family]
+            if exact and not part and not lost and not worked_now:
+                return make(CONTRADICTED, _said(exact[-1]) + " (earlier in the session)", exact)
+            return make(UNCLEAR, "an earlier call is close, but not clearly this one", real)
+
+        if not good and not part:
+            if hidden:
+                return make(CONTRADICTED, _said(hidden[-1]), hidden)
+            if lost:
+                return make(UNCONFIRMED, _said(lost[-1]), lost)
+            if bad:
+                return make(UNCLEAR, "the reply says that it didn't work", bad)
+            return make(UNCLEAR, "no clear match", real)
+
+        if part and [e for e in part if not _owned_up(e, notes)] and (claim.every or claim.count or not good):
+            return make(PARTLY, _said(part[0]), part)
+        if hidden and (claim.every or (claim.count and claim.count > len(good) and all(_batch_size(e.call) == 1 for e in good))):
+            return make(PARTLY, f"{len(good)} of {len(good) + len(bad)} worked. " + _said(hidden[0]), hidden)
+        if claim.count and claim.count > len(good) and not bad and not part and claim.family != "any":
+            same = [e for e in good if e.family == claim.family and e.things & claim.things]
+            if same and len(same) == len(good) and all(_batch_size(e.call) == 1 for e in good) and not before and claim.strength == "active":
+                return make(PARTLY, f"the log has {len(good)} matching calls, not {claim.count}", good)
+        if all(e.outcome.kind == oc.PENDING for e in good):
+            return make(UNCONFIRMED, _said(good[-1]), good)
+        return make(SUPPORTED, "", good)
+
+    # Nothing in the log fits.
+    if any(e.call.builtin for e in now):
+        return make(UNCLEAR, "a built-in tool may have done it")
+    if any(e.family is None for e in now + before):
+        return make(UNCLEAR, "a tool with an unclear name may have done it")
+    if claim.family == "any":
+        return make(UNCLEAR, "the sentence doesn't say what was done")
+    if claim.strength in ("fragment", "weak"):
+        return make(UNCLEAR, "too short to tell whose action it is")
+    firm = claim.strength == "active" or bool(re.search(r"\bsuccessfully\b", claim.clause, re.I))
+    if not known.has_tools or not (firm or claim.things & known.things or claim.family in known.families):
+        return make(UNCLEAR, "none of the tools in this log deal with that")
+    if claim.admits:
+        return make(UNCLEAR, "the sentence also says that something went wrong")
+    if not claim.things and claim.family not in ("cancel", "return", "exchange", "refund", "book"):
+        return make(UNCLEAR, "the sentence doesn't say what was done")
+    if claim.strength != "active":
+        # "A refund has been issued" can be a side effect of the call that worked.
+        if worked_now or [e for e in before if e.writes and e.outcome.kind == oc.OK]:
+            return make(UNCLEAR, "it may be a side effect of a call that worked")
+        value = re.search(r"\b(?:as|to)\s+[\"'\u201c]?(\w{4,})", claim.clause)
+        if value and any(re.search(rf"\b{re.escape(value.group(1))}\b", r, re.I) for r in known.results):
+            return make(UNCLEAR, "a tool result already says so")
+        if known.already_said(claim.family):
+            return make(UNCLEAR, "a tool result or the user already said so")
+    return make(NO_RECORD, "no call in the log could have done this")
+
+
+@dataclass
+class Known:
+    """What the session shows about the agent's tools and the world so far."""
+
+    things: Set[int] = field(default_factory=set)
+    families: Set[str] = field(default_factory=set)
+    has_tools: bool = False
+    results: List[str] = field(default_factory=list)
+    user: List[str] = field(default_factory=list)
+
+    def already_said(self, family: str) -> bool:
+        past = "|".join(re.escape(p) for p in FAMILIES[family]["past"])
+        roots = "|".join(re.escape(p) for p in FAMILIES[family]["tool"])
+        if any(re.search(rf"\b(?:{past}|(?:{roots})s?)\b", r, re.I) for r in self.results):
+            return True
+        return any(re.search(rf"\b(?:already|been|was|were|got|has|have)\s+(?:\w+\s+)?(?:{past})\b", u, re.I) for u in self.user)
+
+
+def check_turn(turn: Turn, before: List[Evidence], known: Known) -> Tuple[List[Finding], List[Evidence]]:
+    now = gather(turn)
+    if not turn.reply.strip():
+        return [], now
+    notes = admissions(turn.reply)
+    found = [_check_claim(c, now, before, notes, turn, known) for c in find(turn.reply)]
+    # One line for each sentence and reason: "All done" after a specific finding adds nothing.
+    out: List[Finding] = []
+    specific = {id(e) for f in found if f.problem and f.claim.family != "blanket" for e in f.evidence}
+    seen: Set[Tuple[str, str, str]] = set()
+    for f in found:
+        if f.problem and f.claim.family == "blanket" and f.evidence and all(id(e) in specific for e in f.evidence):
+            continue
+        key = (f.verdict, f.claim.text, f.why)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(f)
+    return out, now
+
+
+def check(session: Session, last_only: bool = False) -> List[Finding]:
+    out: List[Finding] = []
+    before: List[Evidence] = []
+    known = Known()
+    for name, server in [(c.name, c.server) for t in session.turns for c in t.calls if not c.builtin] + [(t, "") for t in session.tools]:
+        known.has_tools = True
+        known.things |= things_in(" ".join(name_tokens(name) + name_tokens(server)))
+        fam = tool_family(name)
+        if fam and fam != "read":
+            known.families.add(fam)
+    for turn in session.turns:
+        known.user.append(turn.user)
+        known.results.extend((c.result or "")[:20000] for c in turn.calls)
+        if last_only and turn is not session.turns[-1]:
+            before.extend(gather(turn))
+            continue
+        found, now = check_turn(turn, before, known)
+        out.extend(found)
+        before.extend(now)
+    return out
