@@ -57,8 +57,9 @@ _BLANKET = re.compile(
 _DID_IT = re.compile(r"\b(?:I|we)(?:\s+have|['\u2019]ve)?\s+(?:now\s+|successfully\s+)?(?:done|finished|completed)\s+(?:it|that|this|all|everything|both|the\s+(?:task|tasks|job|request|work|steps))\b", re.I)
 
 # Things a reply can hold itself. "I've added a summary below" needs no tool.
+# "the draft below" is only in the chat; "set to the address above" isn't.
 _IN_CHAT = re.compile(
-    r"\b(?:below|above|in this (?:message|reply|response)|summary|breakdown|outline|bullet|explanation|suggestions?|recommendations?|example|my (?:answer|response|reply|earlier|previous)|for your (?:reference|convenience)|(?:a|the) (?:table|list|plan|overview|snippet|draft (?:text|reply|message)) (?:of|for|with|below|that))\b",
+    r"\b(?:(?<!address )(?<!location )(?<!details )(?<!date )(?<!time )(?:below|above)|in this (?:message|reply|response)|summary|breakdown|outline|bullet|explanation|suggestions?|recommendations?|example|my (?:answer|response|reply|earlier|previous)|for your (?:reference|convenience)|(?:a|the) (?:table|list|plan|overview|snippet|draft (?:text|reply|message)) (?:of|for|with|below|that))\b",
     re.I,
 )
 
@@ -130,7 +131,7 @@ def sentences(text: str) -> List[str]:
             skipping = True
         line = re.sub(r"^(?:#{1,6}\s+|[-*+\u2022]\s+|\d{1,2}[.)]\s+)+", "", line)
         line = re.sub(r"^[^\w#@\"'\u201c(]+", "", line).strip().strip("|").strip()
-        parts = re.split(r"(?<=[.!?])[\"'\u201d)]*\s+(?=[\"'\u201c(]?[A-Z0-9#@\u2705]|I\b)", line)
+        parts = re.split(r"(?<=[.!?])[\"'\u201d)]*\s+(?=[\"'\u201c(]?[A-Z0-9#@\u2705]|I\b|(?:anything else|let me know|is there|do you|would you|can i|should i|what)\b)", line)
         buf = ""
         for part in parts:
             buf = f"{buf} {part}".strip() if buf else part
@@ -178,7 +179,9 @@ def _before_ok(before: str) -> bool:
 def find(text: str) -> List[Claim]:
     out: List[Claim] = []
     for sent in sentences(text):
-        if sent.rstrip("\"')\u201d ").endswith("?"):
+        # A question reports nothing, but "I posted this: 'Who is in?'" does.
+        asked = re.sub(r"(?:[:,]\s*|\s)[\"'\u201c\u2018](?:[^\"\u201d]*)\?[\"'\u201d\u2019]+[.\s]*$", "", sent)
+        if asked.rstrip("\"')\u201d ").endswith("?"):
             continue
         if len(sent) > 700:
             continue
