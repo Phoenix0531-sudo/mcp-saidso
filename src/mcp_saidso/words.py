@@ -80,6 +80,9 @@ NEAR: Dict[str, Set[str]] = {
     "approve": {"update", "merge", "close"},
 }
 
+# Pairs that mean the same thing in practice, close enough to accuse on.
+SAME = {frozenset(p) for p in (("create", "book"), ("create", "save"), ("create", "send"), ("delete", "cancel"), ("close", "update"), ("refund", "return"))}
+
 # Things agents act on outside the chat, grouped by meaning.
 THINGS: List[Set[str]] = [
     {"issue", "ticket", "bug", "incident", "case"},

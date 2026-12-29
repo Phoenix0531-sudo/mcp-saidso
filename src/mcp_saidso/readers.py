@@ -63,7 +63,7 @@ class _Builder:
     def __init__(self, source: str, fmt: str) -> None:
         self.session = Session(source=source, format=fmt)
         self.by_id: Dict[str, Call] = {}
-        self._texts: List[str] = []
+        self._step = 0
 
     def _turn(self) -> Turn:
         if not self.session.turns:
@@ -87,6 +87,7 @@ class _Builder:
         turn = self._turn()
         # Words said before a call are progress, not the final account.
         turn.reply = ""
+        call.step = self._step
         turn.calls.append(call)
         if call.call_id:
             self.by_id[call.call_id] = call
@@ -95,6 +96,7 @@ class _Builder:
         call = self.by_id.get(call_id)
         if call is None:
             return
+        self._step += 1  # an answer came back, so the next call is a new step
         call.result = text
         if is_error is not None:
             call.is_error = is_error

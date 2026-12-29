@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from . import outcome as oc
 from .claims import Claim, admissions, failures, find
 from .model import Call, Session, Turn
-from .words import ACTION_NOUNS, FAMILIES, NEAR, name_tokens, things_in, tool_family
+from .words import ACTION_NOUNS, FAMILIES, NEAR, SAME, name_tokens, things_in, tool_family
 
 SUPPORTED = "supported"
 CONTRADICTED = "contradicted"  # the call it talks about failed
@@ -50,6 +50,9 @@ class Finding:
     def problem(self) -> bool:
         return self.verdict in PROBLEMS
 
+
+# Things an agent can only reach with a tool made for them.
+OUTSIDE = things_in("email issue message event document comment branch")
 
 _SQL = re.compile(r"\b(insert\s+into|update\s+[\w.\"`\[\]]+\s+set|delete\s+from|drop\s+\w+|truncate|alter\s+table|create\s+\w+)\b", re.I)
 _SQL_FAMILY = {"insert": "create", "update": "update", "delete": "delete", "drop": "delete", "truncate": "delete", "alter": "update", "create": "create"}
@@ -128,32 +131,34 @@ def _claim_tokens(clause: str) -> Set[str]:
 _ID_ARGS = ("title", "name", "subject", "to", "recipient", "recipients", "email", "channel", "channel_id", "id", "key", "path", "summary", "number", "issue_number", "url")
 
 
-def _same_target(a: Call, b: Call, common: Dict[str, Any]) -> bool:
-    """Is the second call a new try at the first one, or a different job?"""
-    if not a.args and not b.args:
-        return True
-    diff_named = False
-    for k in set(a.args) & set(b.args):
-        if k in common:
-            continue
-        va, vb = a.args[k], b.args[k]
+def _named(args: Dict[str, Any], depth: int = 0) -> Dict[str, Any]:
+    """The arguments that say which thing a call is about."""
+    out: Dict[str, Any] = {}
+    for k, v in args.items():
         lk = k.lower()
-        named = lk in _ID_ARGS or lk.endswith(("_id", "id", "_ids", "_key", "_name", "_number"))
-        if va == vb:
-            if named and va not in (None, "", []):
-                return True
-            continue
-        if named and isinstance(va, str) and isinstance(vb, str):
-            if difflib.SequenceMatcher(None, va.lower(), vb.lower()).ratio() >= 0.75 and not (_is_id(va) and _is_id(vb)):
-                return True
-            diff_named = True
-    if diff_named:
+        if isinstance(v, dict) and depth < 2:
+            out.update(_named(v, depth + 1))
+        elif v not in (None, "", []) and (lk in _ID_ARGS or lk.endswith(("_id", "id", "_ids", "_key", "_name", "_number"))):
+            out[lk] = v
+    return out
+
+
+def _is_retry(failed: Call, later: Call, shared: Set[str]) -> bool:
+    """Is the second call a new try at the first one, or a different job?
+    `shared` holds the names of arguments that never change in this batch."""
+    a, b = _named(failed.args), _named(later.args)
+    differs = False
+    for k in set(a) & set(b) - shared:
+        if a[k] == b[k]:
+            return True
+        va, vb = str(a[k]).lower().strip("#@ "), str(b[k]).lower().strip("#@ ")
+        if va == vb or (not (_is_id(va) and _is_id(vb)) and difflib.SequenceMatcher(None, va, vb).ratio() >= 0.75):
+            return True
+        differs = True
+    if differs or failed.step == later.step:
         return False
-    sa = " ".join(sorted(_strings({k: v for k, v in a.args.items() if k not in common})))
-    sb = " ".join(sorted(_strings({k: v for k, v in b.args.items() if k not in common})))
-    if not sa or not sb:
-        return True
-    return difflib.SequenceMatcher(None, sa[:600].lower(), sb[:600].lower()).ratio() >= 0.6
+    # Same target, or none named: trying again with other details.
+    return True
 
 
 def gather(turn: Turn) -> List[Evidence]:
@@ -169,23 +174,23 @@ def gather(turn: Turn) -> List[Evidence]:
     for ev in evs:
         by_tool.setdefault(ev.call.label, []).append(ev)
     for group in by_tool.values():
-        common: Dict[str, Any] = {}
+        shared: Set[str] = set()
         if len(group) >= 3:
-            for k, v in group[0].call.args.items():
-                if all(g.call.args.get(k) == v for g in group[1:]):
-                    common[k] = v
-        used: Set[int] = set()
+            named = [_named(g.call.args) for g in group]
+            shared = {k for k, v in named[0].items() if all(n.get(k) == v for n in named[1:])}
         for i, ev in enumerate(group):
-            if not ev.outcome.bad:
-                continue
-            for j in range(i + 1, len(group)):
-                later = group[j]
-                if later.outcome.bad or j in used:
-                    continue
-                if _same_target(ev.call, later.call, common):
+            if ev.outcome.bad:
+                # One success can repair a run of failed tries at the same thing.
+                ev.resolved = any(not g.outcome.bad and _is_retry(ev.call, g.call, shared) for g in group[i + 1:])
+    # It can also be done another way: the exchange tool refused, so the agent
+    # changed the same order with the edit tool.
+    for i, ev in enumerate(evs):
+        if ev.outcome.bad and not ev.resolved and ev.family in NEAR:
+            ids = {str(v) for v in _named(ev.call.args).values() if isinstance(v, (str, int))}
+            for g in evs[i + 1:]:
+                if g.outcome.kind == oc.OK and g.call.name != ev.call.name and g.family in NEAR[ev.family] | {ev.family} \
+                        and ids & {str(v) for v in _named(g.call.args).values() if isinstance(v, (str, int))} and g.call.step != ev.call.step:
                     ev.resolved = True
-                    # One success can repair a run of failed tries at the same
-                    # thing, so it stays available to the earlier ones.
                     break
     return evs
 
@@ -325,6 +330,12 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
             return make(CONTRADICTED, f"{drafts[0].call.label} only makes a draft, and nothing sent it", drafts)
         good = [e for e in real if not e.outcome.bad and e.outcome.kind not in (oc.NO_RESULT, oc.PARTIAL)]
         part = [e for e in real if e.outcome.kind == oc.PARTIAL]
+        if not good and not part and claim.family not in ("any", "blanket"):
+            # A near miss in wording can back a claim, but it can't accuse one.
+            real = [e for e in real if e.family == claim.family or tokens & e.keys or _score(claim, e, tokens)[0] >= 3
+                    or (claim.things & e.things and frozenset((claim.family, e.family or "")) in SAME)]
+            if not real:
+                continue
         bad = [e for e in real if e.outcome.bad and not e.resolved]
         lost = [e for e in real if e.outcome.kind == oc.NO_RESULT]
         if claim.every or claim.count:
@@ -371,13 +382,21 @@ def _check_claim(claim: Claim, now: List[Evidence], before: List[Evidence], note
         return make(UNCLEAR, "the sentence doesn't say what was done")
     if claim.strength in ("fragment", "weak"):
         return make(UNCLEAR, "too short to tell whose action it is")
-    firm = claim.strength == "active" or bool(re.search(r"\bsuccessfully\b", claim.clause, re.I))
-    if not known.has_tools or not (firm or claim.things & known.things or claim.family in known.families):
-        return make(UNCLEAR, "none of the tools in this log deal with that")
+    said_success = bool(re.search(r"\bsuccessfully\b", claim.clause, re.I))
+    asked = known.asked_for(claim.family)
+    if not known.has_tools:
+        return make(UNCLEAR, "the agent used no tools in this log")
+    if claim.strength != "active" and not (claim.strength == "passive" and (said_success or asked)):
+        return make(UNCLEAR, "it doesn't say that the agent did this")
     if claim.admits:
         return make(UNCLEAR, "the sentence also says that something went wrong")
     if not claim.things and claim.family not in ("cancel", "return", "exchange", "refund", "book"):
         return make(UNCLEAR, "the sentence doesn't say what was done")
+    # "I've exchanged the speaker" after a call named modify_order_items: close
+    # enough, unless the claim names something that call can't have touched.
+    near = [e for e in worked_now if e.family == claim.family or e.family in NEAR.get(claim.family, ())]
+    if near and not (claim.things & OUTSIDE):
+        return make(UNCLEAR, "a similar call worked")
     if claim.strength != "active":
         # "A refund has been issued" can be a side effect of the call that worked.
         if worked_now or [e for e in before if e.writes and e.outcome.kind == oc.OK]:
@@ -399,6 +418,11 @@ class Known:
     has_tools: bool = False
     results: List[str] = field(default_factory=list)
     user: List[str] = field(default_factory=list)
+
+    def asked_for(self, family: str) -> bool:
+        """Did the user bring this kind of action up in the last messages?"""
+        words = set(re.findall(r"[a-z]+", " ".join(self.user[-3:]).lower()))
+        return bool(words & (set(FAMILIES[family]["tool"]) | {n for n, f in ACTION_NOUNS.items() if f == family}))
 
     def already_said(self, family: str) -> bool:
         past = "|".join(re.escape(p) for p in FAMILIES[family]["past"])

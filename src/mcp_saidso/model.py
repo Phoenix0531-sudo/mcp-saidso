@@ -21,6 +21,8 @@ class Call:
     # Tools built into the agent (shell, file edits, sub-agents). Their effects
     # can't be read from the call, so they never count against a claim.
     builtin: bool = False
+    # Calls made in one go (in parallel) share a step.
+    step: int = 0
 
     @property
     def label(self) -> str:

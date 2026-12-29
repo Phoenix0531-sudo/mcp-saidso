@@ -20,7 +20,7 @@ class Claim:
     text: str            # the sentence, as written
     clause: str          # the part that makes the claim
     family: str          # "send", ... "any" for "processed", "blanket" for "all done"
-    strength: str        # "active" (I sent), "fragment" (Email sent), "passive" (has been sent), "weak" (was sent)
+    strength: str        # "active" (I sent), "fragment" (Email sent), "passive" (has been sent), "we" (we sent), "weak" (was sent)
     things: Set[int] = field(default_factory=set)
     count: Optional[int] = None  # "all 5", "three"
     every: bool = False          # "all", "both", "each", "every"
@@ -30,7 +30,7 @@ class Claim:
 _NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "both": 2}
 
 _ADV = r"(?:just|also|now|already|successfully|then|both|all|been|since|finally|went\s+ahead\s+and|gone\s+ahead\s+and|personally|manually|officially|safely|duly|promptly|indeed)"
-_ACTIVE = re.compile(rf"\b(?:I|we)(?:\s+have|\s+had|['\u2019]ve|['\u2019]d)?\s+(?:{_ADV}\s+){{0,3}}(?P<v>{PAST_RE})\b", re.I)
+_ACTIVE = re.compile(rf"\b(?P<who>I|we)(?:\s+have|\s+had|['\u2019]ve|['\u2019]d)?\s+(?:{_ADV}\s+){{0,3}}(?P<v>{PAST_RE})\b", re.I)
 _ALSO = re.compile(rf"(?:,|\band\b|&)\s+(?:{_ADV}\s+){{0,3}}(?P<v>{PAST_RE})\b(?!\s+by\b)", re.I)
 _PASSIVE = re.compile(rf"\b(?P<aux>has|have|['\u2019]s|['\u2019]ve|was|were|is|are)\s+(?:(?:now|both|all|also|each)\s+)?(?P<been>been\s+)?(?:(?:now|also|both|all|each|just|successfully|officially|fully|properly|correctly)\s+){{0,2}}(?P<v>{PAST_RE})\b(?P<rest>[^.]*)", re.I)
 _LEAD_IN = r"^(?:(?:done|great(?:\s+news)?|perfect|okay|ok|good\s+news|all\s+set|sure|yes|excellent|thank\s+you[^.!,]*|thanks[^.!,]*|and|also|finally|then|update)\s*[!:,.\u2014\u2013-]+\s*)*"
@@ -222,12 +222,14 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
         fam = past_family(m.group("v"))
         if fam == "any":
             fam = noun_family(clause[m.end(): m.end() + 70]) or fam
-        add(m, fam, "active")
+        # "We" is often the company, or the agent and the user together.
+        voice = "active" if m.group("who") == "I" else "we"
+        add(m, fam, voice)
         active_end = m.end()
     if active_end is not None:
         for m in _ALSO.finditer(clause, active_end):
             if _before_ok(clause[active_end: m.start()]):
-                add(m, past_family(m.group("v")), "active")
+                add(m, past_family(m.group("v")), voice)
         return out
 
     for m in _PASSIVE.finditer(clause):
@@ -244,7 +246,7 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
         fresh = bool(m.group("been")) or bool(re.search(r"\b(?:now|successfully|just)\b", m.group(0), re.I)) or bool(re.search(r"\bnow\s*$", before))
         if aux in ("is", "are") and not fresh:
             continue
-        weak = aux in ("was", "were") and not fresh
+        weak = aux in ("was", "were", "is", "are")
         if _DATED.match(m.group("rest")) and fam != "book":
             continue
         if fam == "any":
