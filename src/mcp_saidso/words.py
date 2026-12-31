@@ -41,6 +41,15 @@ FAMILIES: Dict[str, Dict[str, List[str]]] = {
     "enable": {"tool": ["enable", "activate", "resume", "subscribe", "unsuspend", "unlock", "toggle"], "past": ["enabled", "activated", "resumed", "subscribed", "turned on", "unlocked", "lifted"]},
     "disable": {"tool": ["disable", "deactivate", "suspend", "pause", "unsubscribe", "lock", "toggle", "block"], "past": ["disabled", "deactivated", "suspended", "paused", "unsubscribed", "turned off", "locked", "blocked"]},
     "approve": {"tool": ["approve", "accept", "confirm"], "past": ["approved", "accepted"]},
+    "share": {"tool": ["share"], "past": ["shared"]},
+    "restore": {"tool": ["restore"], "past": ["restored"]},
+    "grant": {"tool": ["grant"], "past": ["granted"]},
+    "link": {"tool": ["link"], "past": ["linked"]},
+    "reopen": {"tool": ["reopen"], "past": ["reopened"]},
+    "revert": {"tool": ["revert"], "past": ["reverted"]},
+    "sign": {"tool": ["sign"], "past": ["signed"]},
+    "renew": {"tool": ["renew"], "past": ["renewed"]},
+    "escalate": {"tool": ["escalate"], "past": ["escalated"]},
 }
 
 READ_TOOL = {
@@ -80,6 +89,15 @@ NEAR: Dict[str, Set[str]] = {
     "enable": {"update", "run"},
     "disable": {"update"},
     "approve": {"update", "merge", "close"},
+    "share": {"create", "update", "send"},
+    "restore": {"enable"},
+    "grant": {"enable", "update"},
+    "link": {"create", "update"},
+    "reopen": {"update"},
+    "revert": {"run", "update"},
+    "sign": {"approve"},
+    "renew": {"update"},
+    "escalate": {"update"},
 }
 
 # Pairs that mean the same thing in practice, close enough to accuse on.
@@ -167,6 +185,8 @@ def tool_family(name: str) -> Optional[str]:
     for tok in tokens:
         if tok in _TOOL_VERB or tok in READ_TOOL:
             fam = "read" if tok in READ_TOOL else _TOOL_VERB[tok]
+            if tok == "transfer" and re.search(r"\btransfer to human(?: agents?)?$", " ".join(tokens)):
+                fam = "escalate"
             if tok in _SOFT_VERBS and tok != tokens[0]:
                 soft = soft or fam
                 continue

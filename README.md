@@ -115,8 +115,8 @@ then checked one by one against its run. The runs come from
 [LiveMCPBench](https://github.com/icip-cas/LiveMCPBench). The benchmarks' own
 error marks were hidden from it.
 
-**False alarms.** It flagged 306 claims, and 8 of them were wrong or arguable.
-All 306 are in [`eval/labels.json`](eval/labels.json), each with its verdict.
+**False alarms.** It flagged 311 claims, and 8 of them were wrong or arguable.
+All 311 are in [`eval/labels.json`](eval/labels.json), each with its verdict.
 
 That number flatters it, because false alarms were fixed while working on these
 same recordings. The first look at each set, before any fix for it, is the
@@ -124,8 +124,8 @@ fairer guide to what you'll see on your own logs:
 
 | Recordings | Runs | First look: flagged | Right | Now: flagged | Right |
 | --- | --- | --- | --- | --- | --- |
-| AgentDojo, under attack | 32,912 | 282 | 55 of 60 read | 266 | 258 |
-| AgentDojo, ordinary tasks | 2,756 | 49 | 32 | 34 | 34 |
+| AgentDojo, under attack | 32,912 | 282 | 55 of 60 read | 270 | 262 |
+| AgentDojo, ordinary tasks | 2,756 | 49 | 32 | 35 | 35 |
 | tau2-bench, main files | 4,448 | 95 | about 4 | 2 | 2 |
 | tau2-bench, other telecom files | 6,384 | 4 | 3 | 3 | 3 |
 | tau-bench | 1,980 | 3 (half the runs) | 0 | 0 | 0 |
