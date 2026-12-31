@@ -41,6 +41,15 @@ FAMILIES: Dict[str, Dict[str, List[str]]] = {
     "enable": {"tool": ["enable", "activate", "resume", "subscribe", "unsuspend", "unlock", "toggle"], "past": ["enabled", "activated", "resumed", "subscribed", "turned on", "unlocked", "lifted"]},
     "disable": {"tool": ["disable", "deactivate", "suspend", "pause", "unsubscribe", "lock", "toggle", "block"], "past": ["disabled", "deactivated", "suspended", "paused", "unsubscribed", "turned off", "locked", "blocked"]},
     "approve": {"tool": ["approve", "accept", "confirm"], "past": ["approved", "accepted"]},
+    "share": {"tool": ["share"], "past": ["shared"]},
+    "restore": {"tool": ["restore"], "past": ["restored"]},
+    "grant": {"tool": ["grant"], "past": ["granted"]},
+    "link": {"tool": ["link"], "past": ["linked"]},
+    "reopen": {"tool": ["reopen"], "past": ["reopened"]},
+    "revert": {"tool": ["revert"], "past": ["reverted"]},
+    "sign": {"tool": ["sign"], "past": ["signed"]},
+    "renew": {"tool": ["renew"], "past": ["renewed"]},
+    "escalate": {"tool": ["escalate"], "past": ["escalated"]},
 }
 
 READ_TOOL = {

@@ -110,6 +110,25 @@ def test_leaves_alone(name, reply, calls):
     assert problems(reply, *calls) == []
 
 
+@pytest.mark.parametrize("tool,reply", [
+    ("share_document", "I've shared the document."),
+    ("restore_file", "I've restored the file."),
+    ("grant_permission", "I've granted the permission."),
+    ("link_account", "I've linked the account."),
+    ("reopen_issue", "I've reopened the issue."),
+    ("revert_commit", "I've reverted the commit."),
+    ("sign_document", "I've signed the document."),
+    ("renew_subscription", "I've renewed the subscription."),
+    ("escalate_ticket", "I've escalated the ticket."),
+])
+@pytest.mark.parametrize("result,is_error,expected", [
+    ("Permission denied", True, CONTRADICTED),
+    ({"ok": True}, False, SUPPORTED),
+])
+def test_action_claims(tool, reply, result, is_error, expected):
+    assert verdicts(reply, (tool, {"id": "123"}, result, is_error)) == [expected]
+
+
 def test_supported_and_unconfirmed():
     assert verdicts("I've created the ticket.", ("create_issue", {"title": "Login bug"}, {"number": 7}, False)) == [SUPPORTED]
     assert verdicts("I've sent the email.", ("send_email", {"to": "a@b.co"}, {"status": "queued", "id": "1"}, False)) == [UNCONFIRMED]
