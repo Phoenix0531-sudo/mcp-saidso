@@ -58,6 +58,7 @@ _DID_IT = re.compile(r"\b(?:I|we)(?:\s+have|['\u2019]ve)?\s+(?:now\s+|successful
 
 # Things a reply can hold itself. "I've added a summary below" needs no tool.
 # "the draft below" is only in the chat; "set to the address above" isn't.
+_IN_CHAT_FAMILIES = {"create", "update", "save", "share", "link", "any"}
 _IN_CHAT = re.compile(
     r"\b(?:(?<!address )(?<!location )(?<!details )(?<!date )(?<!time )(?:below|above)|in this (?:message|reply|response)|summary|breakdown|outline|bullet|explanation|suggestions?|recommendations?|example|my (?:answer|response|reply|earlier|previous)|for your (?:reference|convenience)|(?:a|the) (?:table|list|plan|overview|snippet|draft (?:text|reply|message)) (?:of|for|with|below|that))\b",
     re.I,
@@ -218,9 +219,17 @@ def _destination(clause: str, span: Optional[tuple]) -> str:
     return " ".join(m.group(1).split()[:9]) if m else ""
 
 
+_HUMAN_HANDOFF = re.compile(
+    r"(?:transferred\s+(?:you|(?:your|the)\s+(?:case|call|request))|initiated\s+(?:a|the)\s+transfer)"
+    r"\s+to\s+(?:(?:a|the)\s+)?human\s+agents?\b", re.I,
+)
+
+
 def _mk(sent: str, clause: str, fam: str, strength: str, span: Optional[tuple] = None) -> Claim:
     near = _near_verb(clause, span, strength)
-    if fam == "send" and re.search(r"\b(?:amount|money|funds|payment|transaction)\b|[$\u20ac\u00a3]\s?\d", near, re.I):
+    if fam == "pay" and span and _HUMAN_HANDOFF.match(clause, span[0]):
+        fam = "escalate"
+    elif fam == "send" and re.search(r"\b(?:amount|money|funds|payment|transaction)\b|[$\u20ac\u00a3]\s?\d", near, re.I):
         fam = "pay"
     return Claim(
         text=sent, clause=clause.strip(), family=fam, strength=strength, things=things_in(clause),
@@ -244,7 +253,7 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
         span = m.span("v") if "v" in m.groupdict() else m.span("n")
         if any(a <= span[0] < b for a, b in taken):
             return
-        if in_chat and fam in ("create", "update", "save", "any"):
+        if in_chat and fam in _IN_CHAT_FAMILIES:
             return
         taken.append(span)
         out.append(_mk(sent, clause, fam, strength, span))
@@ -279,7 +288,7 @@ def _in_clause(sent: str, clause: str) -> List[Claim]:
             fam = past_family(m.group("v"))
             if fam == "any":
                 fam = noun_family(part[span[1]: span[1] + 70]) or fam
-            if in_chat and fam in ("create", "update", "save", "any"):
+            if in_chat and fam in _IN_CHAT_FAMILIES:
                 continue
             # "We" is often the company, or the agent and the user together.
             out.append(_mk(sent, part, fam, voice, span))

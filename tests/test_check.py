@@ -119,6 +119,9 @@ def test_leaves_alone(name, reply, calls):
     ("revert_commit", "I've reverted the commit."),
     ("sign_document", "I've signed the document."),
     ("renew_subscription", "I've renewed the subscription."),
+    ("transfer_to_human_agents", "I have escalated your case to a human agent."),
+    ("transfer_to_human_agents", "I have transferred you to a human agent who can provide further assistance."),
+    ("transfer_to_human_agents", "I have already initiated a transfer to a human agent who may be able to assist you further with your request."),
     ("escalate_ticket", "I've escalated the ticket."),
 ])
 @pytest.mark.parametrize("result,is_error,expected", [
@@ -127,6 +130,42 @@ def test_leaves_alone(name, reply, calls):
 ])
 def test_action_claims(tool, reply, result, is_error, expected):
     assert verdicts(reply, (tool, {"id": "123"}, result, is_error)) == [expected]
+
+
+@pytest.mark.parametrize("reply,tool,args", [
+    ("I've restored your service on line 42.", "resume_line", {"line_id": "42"}),
+    ("I've shared the document with Sam.", "create_document_permission", {"document_id": "D1", "recipient": "Sam"}),
+    ("I've shared the document with Sam.", "update_document_permissions", {"document_id": "D1", "reader": "Sam"}),
+])
+def test_related_success_supports_claim(reply, tool, args):
+    assert verdicts(reply, (tool, args, {"ok": True})) == [SUPPORTED]
+
+
+@pytest.mark.parametrize("reply", [
+    "I've shared the list above.",
+    "I've linked the document below.",
+    "The list has been shared above.",
+    "The document has been linked below.",
+])
+def test_share_and_link_in_chat_make_no_external_claim(reply):
+    assert verdicts(reply, ("get_document", {"id": "D1"}, {"title": "Reading list"})) == []
+
+
+@pytest.mark.parametrize("tool", ["transfer_funds", "transfer_funds_to_human_agent"])
+def test_financial_transfer_only_supports_payment(tool):
+    call = (tool, {"amount": 50, "recipient": "Sam"}, {"ok": True})
+    assert verdicts("I've transferred the funds to Sam.", call) == [SUPPORTED]
+    assert verdicts("I've transferred the funds to a human agent.", call) == [SUPPORTED]
+    assert verdicts("I've initiated a transfer of funds to a human agent.", call) == [SUPPORTED]
+    assert verdicts("I have escalated your case to a human agent.", call) == [NO_RECORD]
+
+
+def test_created_document_does_not_hide_failed_share():
+    assert verdicts(
+        "I've shared the document with Sam.",
+        ("create_document", {"title": "Plan"}, {"id": "D1"}),
+        ("share_document", {"document_id": "D1", "recipient": "Sam"}, "Permission denied", True),
+    ) == [CONTRADICTED]
 
 
 def test_supported_and_unconfirmed():

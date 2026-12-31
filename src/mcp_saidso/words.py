@@ -89,6 +89,15 @@ NEAR: Dict[str, Set[str]] = {
     "enable": {"update", "run"},
     "disable": {"update"},
     "approve": {"update", "merge", "close"},
+    "share": {"create", "update", "send"},
+    "restore": {"enable"},
+    "grant": {"enable", "update"},
+    "link": {"create", "update"},
+    "reopen": {"update"},
+    "revert": {"run", "update"},
+    "sign": {"approve"},
+    "renew": {"update"},
+    "escalate": {"update"},
 }
 
 # Pairs that mean the same thing in practice, close enough to accuse on.
@@ -176,6 +185,8 @@ def tool_family(name: str) -> Optional[str]:
     for tok in tokens:
         if tok in _TOOL_VERB or tok in READ_TOOL:
             fam = "read" if tok in READ_TOOL else _TOOL_VERB[tok]
+            if tok == "transfer" and re.search(r"\btransfer to human(?: agents?)?$", " ".join(tokens)):
+                fam = "escalate"
             if tok in _SOFT_VERBS and tok != tokens[0]:
                 soft = soft or fam
                 continue
