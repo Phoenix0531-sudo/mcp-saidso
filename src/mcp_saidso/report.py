@@ -21,15 +21,27 @@ TITLES = {
     UNCLEAR: "can't tell",
 }
 
-_SECRET = re.compile(
-    r"\b(?:sk-[\w-]{12,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|xox[a-z]-[\w-]{8,}|AKIA[0-9A-Z]{12,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)"
-    r"|(?<=[Bb]earer )[\w.~+/=-]{12,}|(?i:(?<=api_key=)|(?<=api-key: )|(?<=token=)|(?<=password=))[^\s&\"']{6,}"
+_JSON_KEY = (
+    r"(?:(?:x[_-])?api[_-]?key|(?:access|auth|api|bearer|refresh|id)[_-]?token|token"
+    r"|password|passwd|(?:client|api)[_-]?secret|secret[_-]?key|secret)"
 )
+_SECRET = re.compile(
+    r"\b(?:sk-[\w-]{12,}|[sr]k_(?:live|test)_[0-9A-Za-z]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|xox[a-z]-[\w-]{8,}|AKIA[0-9A-Z]{12,}"
+    r"|glpat-[\w-]{16,}(?:\.[\w-]+)*|AIza[0-9A-Za-z_-]{16,}|npm_[0-9A-Za-z]{16,}|hf_[0-9A-Za-z]{16,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)"
+    r"|(?<=[Bb]earer )[\w.~+/=-]{12,}|(?i:(?<=api_key=)|(?<=api-key: )|(?<=token=)|(?<=password=))[^\s&\"']{6,}"
+    rf"|(?i:(\"{_JSON_KEY}\"\s*:\s*\"))(?:\\.|[^\"\\\r\n]){{6,}}"
+    rf"|(?i:('{_JSON_KEY}'\s*:\s*'))(?:\\.|[^'\\\r\n]){{6,}}"
+    rf"|(?i:(\\\"{_JSON_KEY}\\\"\s*:\s*\\\"))(?:\\\\\\\\|\\\\\\\"|\\\\|\\[^\"\\\r\n]|[^\"\\\r\n]){{6,}}"
+)
+
+
+def _hide(match: re.Match[str]) -> str:
+    return (match.group(1) or match.group(2) or match.group(3) or "") + "[hidden]"
 
 
 def mask(text: str) -> str:
     """Error texts sometimes repeat a key. Don't print it."""
-    return _SECRET.sub("[hidden]", text)
+    return _SECRET.sub(_hide, text)
 
 
 def _clip(text: str, limit: int = 260) -> str:

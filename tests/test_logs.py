@@ -211,9 +211,77 @@ def test_newest_sessions_of_both_apps(tmp_path, monkeypatch):
 
 
 def test_keys_are_hidden():
-    for secret in ("sk-abcdefghijklmnop1234", "ghp_abcdefghijklmnopqrst1234", "Bearer abcdefghijklmnop.qrstuv", "api_key=verysecret123"):
+    synthetic = (
+        "sk-abcdefghijklmnop1234",
+        "ghp_abcdefghijklmnopqrst1234",
+        "Bearer abcdefghijklmnop.qrstuv",
+        "api_key=verysecret123",
+        "sk_" + "live_" + "AbCdEfGhIjKlMnOpQrSt1234",
+        "sk_" + "test_" + "AbCdEfGhIjKlMnOpQrSt1234",
+        "rk_" + "live_" + "AbCdEfGhIjKlMnOpQrSt1234",
+        "rk_" + "test_" + "AbCdEfGhIjKlMnOpQrSt1234",
+        "gl" + "pat-" + "AbCdEfGhIjKlMnOpQrSt",
+        "gl" + "pat-" + "AbCdEfGhIjKlMnOpQrSt" + ".01.1234567",
+        "AI" + "za" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345678",
+        "np" + "m_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+        "hf" + "_" + "AbCdEfGhIjKlMnOpQrStUvWxYz01234567",
+    )
+    for secret in synthetic:
         shown = report.mask(f"401 for {secret} sorry")
-        assert "[hidden]" in shown and secret.split()[-1].split("=")[-1] not in shown
+        assert shown == f"401 for {'Bearer ' if secret.startswith('Bearer ') else ('api_key=' if secret.startswith('api_key=') else '')}[hidden] sorry"
+        assert report.mask(shown) == shown
+    glpat = "gl" + "pat-" + "AbCdEfGhIjKlMnOpQrSt"
+    assert report.mask(f"401 for {glpat}.") == "401 for [hidden]."
+    json_cases = (
+        ('{"api_key": "verysecret123"}', '{"api_key": "[hidden]"}'),
+        ('{"api_key":"verysecret123", "ok": false}', '{"api_key":"[hidden]", "ok": false}'),
+        ('{"api-key": "verysecret123"}', '{"api-key": "[hidden]"}'),
+        ('{"apiKey": "verysecret123"}', '{"apiKey": "[hidden]"}'),
+        ('{"x-api-key": "verysecret123"}', '{"x-api-key": "[hidden]"}'),
+        ('{"access_token": "verysecret123"}', '{"access_token": "[hidden]"}'),
+        ('{"token": "verysecret123"}', '{"token": "[hidden]"}'),
+        ('{"password": "my secret pass", "user": "alice"}', '{"password": "[hidden]", "user": "alice"}'),
+        ('{"client_secret": "verysecret123"}', '{"client_secret": "[hidden]"}'),
+        ('{"api_key": "ab\\"cd\\"ef"}', '{"api_key": "[hidden]"}'),
+        ("{'api_key': 'verysecret123'}", "{'api_key': '[hidden]'}"),
+        (r'{\"api_key\": \"verysecret123\"}', r'{\"api_key\": \"[hidden]\"}'),
+        (r'{\"api_key\": \"abcdef\\\\\"}', r'{\"api_key\": \"[hidden]\"}'),
+        (r'{\"api_key\": \"abcdef\\\\\\\"gh\"}', r'{\"api_key\": \"[hidden]\"}'),
+        (r'{\"password\": \"can\'t-stop-99\"}', r'{\"password\": \"[hidden]\"}'),
+        (r'{\"password\": \"hunter2\'s-secret\"}', r'{\"password\": \"[hidden]\"}'),
+        ('{"body": "{\\"password\\": \\"can\'t-stop-99\\"}"}', '{"body": "{\\"password\\": \\"[hidden]\\"}"}'),
+        ('{"body": "{\\"password\\": \\"hunter2\'s-secret\\"}"}', '{"body": "{\\"password\\": \\"[hidden]\\"}"}'),
+        ('{"api_key":\n  "verysecret123"}', '{"api_key":\n  "[hidden]"}'),
+        ('{"X-API-Key": "verysecret123"}', '{"X-API-Key": "[hidden]"}'),
+    )
+    for raw, expected in json_cases:
+        shown = report.mask(raw)
+        assert shown == expected
+        assert report.mask(shown) == shown
+    s = parse([
+        {"role": "user", "content": "Run it"},
+        {"role": "assistant", "tool_calls": [{"id": "c1", "function": {"name": "create_item", "arguments": json.dumps({"api_key": "verysecret123"})}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "Error: bad key " + ("sk_" + "live_" + "AbCdEfGhIjKlMnOpQrSt1234")},
+        {"role": "assistant", "content": "I created the item."},
+    ])
+    rendered = "\n".join((report.text([(s, check(s))]), report.as_json([(s, check(s))]), report.markdown([(s, check(s))]), report.calls([(s, check(s))])))
+    assert "verysecret123" not in rendered and "AbCdEfGhIjKlMnOpQrSt1234" not in rendered and "[hidden]" in rendered
+
+
+@pytest.mark.parametrize("text", [
+    "npm_config_registry npm_package_version npm_lifecycle_event npm_package_dependencies_react npm_execpath",
+    "hf_hub_download hf_model_configuration hf_embeddings_model hf_dataset_builder hf_transformers hf_authentication",
+    "sk_live_mode_enabled sk_live_placeholder_value pk_live_AbCdEfGhIjKlMnOpQrSt1234 glpat_helper_function",
+    "https://example.com/api/v1/users https://example.com/docs/hf_hub_download https://example.com/packages/npm_config_registry",
+    "https://example.com/auth?api_key=abc https://example.com/oauth/token",
+    "sk_live_... sk_live_xxx sk_live_1234 glpat-... glpat-short AIza... AIzaShort npm_... npm_xxx hf_... hf_xxx",
+    '{"api_key": ""} {"api_key": "..."} {"api_key": "xxx"} {"api_key": "none"} {"api_key": null} {"api_key": false} {"password": 123456}',
+    '{"token_type": "Bearer", "max_tokens": "4096", "tokenizer": "cl100k_base", "next_page_token": "cursor_abc12345"}',
+    '{"api_key_name": "OPENAI_API_KEY", "api_key_env": "MY_KEY", "api_key_id": "key_12345678"}',
+    '{"secret_name": "my-app-secret", "token_endpoint": "https://auth.example.com/token", "password_hint": "your first pet"}',
+])
+def test_non_secrets_are_not_hidden(text):
+    assert report.mask(text) == text
 
 
 # ---------------------------------------------------------------- repository
